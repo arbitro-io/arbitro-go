@@ -3,6 +3,7 @@
 package tests
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -45,7 +46,10 @@ func TestReconnectSupervisorFullCycle(t *testing.T) {
 	comes("before")
 
 	b.kill()
-	if err := client.Publish(ctx, stream, stream+".x", []byte(unanswered)); err == nil {
+	// It ends with the connection, or waits for the next one if that was faster.
+	soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if err := client.Publish(soon, stream, stream+".x", []byte(unanswered)); err == nil {
 		t.Error("a publish without a broker succeeded")
 	}
 	b.up()
