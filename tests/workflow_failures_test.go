@@ -3,7 +3,6 @@
 package tests
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -11,9 +10,6 @@ import (
 
 	"github.com/arbitro-io/arbitro-go"
 )
-
-// ctx is for tests that end no context.
-var ctx = context.Background()
 
 func TestAFailedResumeIsTriedAgain(t *testing.T) {
 	c, name := connectT(t), uniqueName("resume-fails")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -104,8 +105,19 @@ func publishFixture(t *testing.T, c *Client, ctx context.Context, stream string)
 	}
 }
 
-// drain reads until the subscription goes quiet, acking as it goes.
-func drain(sub *Subscription) []string {
+// drain reads all of them at the same time until each goes quiet, acking as it
+// goes.
+func drain(subs ...*Subscription) [][]string {
+	got := make([][]string, len(subs))
+	var reading sync.WaitGroup
+	for i, sub := range subs {
+		reading.Go(func() { got[i] = drainOne(sub) })
+	}
+	reading.Wait()
+	return got
+}
+
+func drainOne(sub *Subscription) []string {
 	var out []string
 	for {
 		select {
@@ -139,9 +151,11 @@ func subscribeTrio(t *testing.T, c *Client, ctx context.Context, stream string, 
 	return orders, pay, all
 }
 
-// assertOutcome is the Rust `assert_outcome`, verbatim in intent.
-func assertOutcome(t *testing.T, label string, orders, pay, all []string) {
+// assertOutcome is the Rust `assert_outcome`, verbatim in intent. `got` is what
+// the trio of subscribeTrio received.
+func assertOutcome(t *testing.T, label string, got [][]string) {
 	t.Helper()
+	orders, pay, all := got[0], got[1], got[2]
 
 	// 1. Nobody may receive what its own filter excludes. Subjects are scoped
 	//    under the stream name, so the discriminating token sits in the middle.
@@ -201,7 +215,7 @@ func TestFilteredSubsOnOneConsumerSameConnection(t *testing.T) {
 	}
 
 	publishFixture(t, c, ctx, stream)
-	assertOutcome(t, "same connection", drain(orders), drain(pay), drain(all))
+	assertOutcome(t, "same connection", drain(orders, pay, all))
 }
 
 // TestFilteredSubsOnOneConsumerAcrossConnections — three CONNECTIONS, one
@@ -239,7 +253,7 @@ func TestFilteredSubsOnOneConsumerAcrossConnections(t *testing.T) {
 	defer all.Close()
 
 	publishFixture(t, admin, ctx, stream)
-	assertOutcome(t, "across connections", drain(orders), drain(pay), drain(all))
+	assertOutcome(t, "across connections", drain(orders, pay, all))
 }
 
 // TestFilteredSubsOnFourConnections — the same arrangement four times over.
@@ -261,8 +275,7 @@ func TestFilteredSubsOnFourConnections(t *testing.T) {
 	cfg := wideConsumer(unique("worker_quad"))
 
 	const conns = 4
-	type row struct{ orders, pay, all *Subscription }
-	rows := make([]row, 0, conns)
+	var subs []*Subscription
 	for i := 0; i < conns; i++ {
 		c := dialOrSkip(t)
 		defer c.Close()
@@ -272,25 +285,26 @@ func TestFilteredSubsOnFourConnections(t *testing.T) {
 		defer o.Close()
 		defer p.Close()
 		defer a.Close()
-		rows = append(rows, row{o, p, a})
+		subs = append(subs, o, p, a)
 	}
 
 	publishFixture(t, admin, ctx, stream)
 
 	shape := make([][3]int, 0, conns)
-	for i, r := range rows {
-		gotO, gotP, gotA := drain(r.orders), drain(r.pay), drain(r.all)
+	got := drain(subs...)
+	for i := range conns {
+		trio := got[3*i : 3*i+3]
 		label := fmt.Sprintf("four conns/%d", i)
-		assertOutcome(t, label, gotO, gotP, gotA)
-		if total := len(gotO) + len(gotP) + len(gotA); total != fanPerConsumer {
+		assertOutcome(t, label, trio)
+		row := [3]int{len(trio[0]), len(trio[1]), len(trio[2])}
+		if total := row[0] + row[1] + row[2]; total != fanPerConsumer {
 			t.Errorf("[%s] made %d deliveries, expected %d", label, total, fanPerConsumer)
 		}
 		// A connection that funnelled its three subscriptions into one handle.
-		if len(gotO) == 0 || len(gotP) == 0 {
-			t.Errorf("[%s] funnelled its subscriptions into one handle: %d/%d/%d",
-				label, len(gotO), len(gotP), len(gotA))
+		if row[0] == 0 || row[1] == 0 {
+			t.Errorf("[%s] funnelled its subscriptions into one handle: %v", label, row)
 		}
-		shape = append(shape, [3]int{len(gotO), len(gotP), len(gotA)})
+		shape = append(shape, row)
 	}
 
 	// The rows must be identical. One that differs means the broker treated a
@@ -319,8 +333,7 @@ func TestNineConsumersEachWithThreeFilteredSubscriptions(t *testing.T) {
 	setupStream(t, admin, ctx, stream)
 
 	const conns, perConn = 3, 3
-	type row struct{ orders, pay, all *Subscription }
-	rows := make([]row, 0, conns*perConn)
+	var subs []*Subscription
 	for ci := 0; ci < conns; ci++ {
 		c := dialOrSkip(t)
 		defer c.Close()
@@ -330,18 +343,19 @@ func TestNineConsumersEachWithThreeFilteredSubscriptions(t *testing.T) {
 			defer o.Close()
 			defer p.Close()
 			defer a.Close()
-			rows = append(rows, row{o, p, a})
+			subs = append(subs, o, p, a)
 		}
 	}
 
 	publishFixture(t, admin, ctx, stream)
 
 	total := 0
-	for i, r := range rows {
-		gotO, gotP, gotA := drain(r.orders), drain(r.pay), drain(r.all)
+	got := drain(subs...)
+	for i := range conns * perConn {
+		trio := got[3*i : 3*i+3]
 		label := fmt.Sprintf("nine/%d", i)
-		assertOutcome(t, label, gotO, gotP, gotA)
-		n := len(gotO) + len(gotP) + len(gotA)
+		assertOutcome(t, label, trio)
+		n := len(trio[0]) + len(trio[1]) + len(trio[2])
 		if n != fanPerConsumer {
 			t.Errorf("[%s] %d deliveries, expected %d", label, n, fanPerConsumer)
 		}
@@ -415,12 +429,12 @@ func TestTwoConsumersMaySharedOneFilter(t *testing.T) {
 		}
 	}
 
-	got1, got2 := drain(s1), drain(s2)
-	if len(got1) != 3 {
-		t.Errorf("reader_one missed messages: %v — two consumers on one filter are not independent", got1)
+	got := drain(s1, s2)
+	if len(got[0]) != 3 {
+		t.Errorf("reader_one missed messages: %v — two consumers on one filter are not independent", got[0])
 	}
-	if len(got2) != 3 {
-		t.Errorf("reader_two missed messages: %v — the second consumer is starved by the first", got2)
+	if len(got[1]) != 3 {
+		t.Errorf("reader_two missed messages: %v — the second consumer is starved by the first", got[1])
 	}
 }
 

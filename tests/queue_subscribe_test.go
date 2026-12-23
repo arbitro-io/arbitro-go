@@ -4,6 +4,8 @@ package tests
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,19 +14,6 @@ import (
 
 // Mirrors the Rust e2e suite for QueueSubscribe. These run against a real
 // broker; compiling is not evidence that a queue distributes anything.
-
-func createQueueStream(t *testing.T, client *arbitro.Client, ctx context.Context, name string) {
-	t.Helper()
-	_, err := client.CreateStream(ctx, name, arbitro.StreamConfig{
-		SubjectFilter: name + ".>",
-		MaxMsgs:       10000,
-		Journal:       arbitro.JournalTolerant,
-	})
-	if err != nil {
-		t.Fatalf("create stream: %v", err)
-	}
-	t.Cleanup(func() { client.DeleteStream(context.Background(), name) })
-}
 
 // drainQueue collects up to want messages, acking each, giving up after budget.
 func drainQueue(sub *arbitro.Subscription, want int, budget time.Duration) [][]byte {
@@ -47,13 +36,11 @@ func drainQueue(sub *arbitro.Subscription, want int, budget time.Duration) [][]b
 // worker. A duplicate means queue dedup broke; a shortfall means loss.
 func TestQueueSubscribeLoadBalances(t *testing.T) {
 	admin := connectT(t)
-	ctx := context.Background()
-	stream := uniqueName("qs-lb")
-	createQueueStream(t, admin, ctx, stream)
+	stream := newStream(t, admin, "qs-lb")
 
 	const total = 30
-	subs := make([]*arbitro.Subscription, 3)
-	for i := range subs {
+	jobs := newCalls()
+	for i := range 3 {
 		worker := connectT(t)
 		sub, err := worker.QueueSubscribe(ctx, stream, arbitro.QueueOptions{
 			Group:  "workers",
@@ -62,45 +49,23 @@ func TestQueueSubscribeLoadBalances(t *testing.T) {
 		if err != nil {
 			t.Fatalf("worker %d join: %v", i, err)
 		}
-		defer sub.Close()
-		subs[i] = sub
-	}
-
-	for i := 0; i < total; i++ {
-		if err := admin.Publish(ctx, stream, stream+".job", []byte{byte(i)}); err != nil {
-			t.Fatalf("publish %d: %v", i, err)
-		}
-	}
-
-	type result struct{ msgs [][]byte }
-	results := make(chan result, len(subs))
-	for _, sub := range subs {
-		go func(s *arbitro.Subscription) {
-			results <- result{drainQueue(s, total, 5*time.Second)}
-		}(sub)
-	}
-
-	seen := make(map[byte]int)
-	count := 0
-	for range subs {
-		r := <-results
-		for _, m := range r.msgs {
-			if len(m) != 1 {
-				t.Fatalf("unexpected payload %v", m)
+		go func() {
+			for m := range sub.Messages() {
+				jobs.add(string(m.Data()))
+				m.Ack()
 			}
-			seen[m[0]]++
-			count++
-		}
+		}()
 	}
 
-	if count != total {
-		t.Fatalf("queue delivered %d messages, want exactly %d "+
-			"(fewer means loss, more means the queue duplicated)", count, total)
+	for i := range total {
+		check(t, admin.Publish(ctx, stream, stream+".job", []byte(strconv.Itoa(i))))
 	}
-	for k, n := range seen {
-		if n != 1 {
-			t.Fatalf("message %d delivered %d times; a queue must deliver each job once", k, n)
-		}
+	jobs.reach(t, total)
+	aMoment() // for one that comes twice
+	got := jobs.list()
+	slices.Sort(got)
+	if n := len(slices.Compact(slices.Clone(got))); n != total || len(got) != total {
+		t.Fatalf("%d messages came, %d different ones, want %d: %q", len(got), n, total, got)
 	}
 }
 
@@ -109,8 +74,7 @@ func TestQueueSubscribeLoadBalances(t *testing.T) {
 func TestQueueSubscribeOneConsumerPerQueueName(t *testing.T) {
 	admin := connectT(t)
 	ctx := context.Background()
-	stream := uniqueName("qs-count")
-	createQueueStream(t, admin, ctx, stream)
+	stream := newStream(t, admin, "qs-count")
 
 	countConsumers := func() int {
 		list, err := admin.ListConsumers(ctx, stream)
@@ -163,8 +127,7 @@ func TestQueueSubscribeOneConsumerPerQueueName(t *testing.T) {
 func TestQueueSubscribeDistinctGroupsAreIndependent(t *testing.T) {
 	admin := connectT(t)
 	ctx := context.Background()
-	stream := uniqueName("qs-indep")
-	createQueueStream(t, admin, ctx, stream)
+	stream := newStream(t, admin, "qs-indep")
 
 	billing := connectT(t)
 	subA, err := billing.QueueSubscribe(ctx, stream, arbitro.QueueOptions{Group: "billing"})
@@ -203,8 +166,7 @@ func TestQueueSubscribeDistinctGroupsAreIndependent(t *testing.T) {
 func TestQueueSubscribeGroupDefaultsToStreamName(t *testing.T) {
 	admin := connectT(t)
 	ctx := context.Background()
-	stream := uniqueName("qs-default")
-	createQueueStream(t, admin, ctx, stream)
+	stream := newStream(t, admin, "qs-default")
 
 	worker := connectT(t)
 	sub, err := worker.QueueSubscribe(ctx, stream, arbitro.QueueOptions{})
@@ -244,8 +206,7 @@ func TestQueueSubscribeGroupDefaultsToStreamName(t *testing.T) {
 func TestQueueSubscribeRedeliversUnackedJob(t *testing.T) {
 	admin := connectT(t)
 	ctx := context.Background()
-	stream := uniqueName("qs-redeliver")
-	createQueueStream(t, admin, ctx, stream)
+	stream := newStream(t, admin, "qs-redeliver")
 
 	worker := connectT(t)
 	sub, err := worker.QueueSubscribe(ctx, stream, arbitro.QueueOptions{Group: "workers"})

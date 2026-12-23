@@ -24,6 +24,7 @@ func fakeHelloListener(t *testing.T) (addr string, closeFn func()) {
 				return
 			}
 			go func(c net.Conn) {
+				defer c.Close() // a TLS client would wait for an answer
 				buf := make([]byte, 64)
 				_, _ = c.Read(buf) // discard Hello bytes; ignore errors on close
 			}(c)

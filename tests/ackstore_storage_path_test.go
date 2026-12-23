@@ -20,102 +20,12 @@ import (
 // caller asked, against a live broker, and the dedup guarantee still holds
 // across a restart on that directory.
 func TestAckStoreDirOptionAgainstBroker(t *testing.T) {
-	ctx := context.Background()
-	stream := uniqueName("ackstore-dir")
 	// Nested and non-existent on purpose: the client must create the tree.
 	walDir := filepath.Join(t.TempDir(), "var", "lib", "myapp", "ackstore")
-
-	c1, err := arbitro.Connect(ctx, brokerAddr(),
-		arbitro.WithTimeout(5*time.Second),
-		arbitro.WithAckStoreDir(walDir),
-	)
-	if err != nil {
-		t.Fatalf("connect with WithAckStoreDir: %v", err)
-	}
-
+	restarts(t, func() arbitro.Option { return arbitro.WithAckStoreDir(walDir) })
 	if _, err := os.Stat(filepath.Join(walDir, "ackstore.log")); err != nil {
 		t.Fatalf("the WAL must materialize at the configured path: %v", err)
 	}
-
-	if _, err := c1.CreateStream(ctx, stream, arbitro.StreamConfig{
-		SubjectFilter: stream + ".>",
-		MaxMsgs:       100000,
-		Journal:       arbitro.JournalTolerant,
-	}); err != nil {
-		t.Fatalf("create stream: %v", err)
-	}
-
-	const total = 20
-	for i := 0; i < total; i++ {
-		if err := c1.Publish(ctx, stream, stream+".job", []byte("job")); err != nil {
-			t.Fatalf("publish %d: %v", i, err)
-		}
-	}
-
-	sub1, err := c1.Subscribe(ctx, stream, arbitro.ConsumerConfig{
-		Name:        "worker",
-		Filter:      stream + ".>",
-		AckPolicy:   arbitro.AckExplicit,
-		MaxInflight: 1000,
-		AckWait:     30 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("subscribe 1: %v", err)
-	}
-
-	processed := 0
-	timer := time.NewTimer(15 * time.Second)
-	for processed < total {
-		select {
-		case msg := <-sub1.Messages():
-			processed++
-			msg.Ack()
-		case <-timer.C:
-			t.Fatalf("session1 timeout at %d/%d", processed, total)
-		}
-	}
-	time.Sleep(200 * time.Millisecond)
-	if err := c1.Close(); err != nil {
-		t.Fatalf("close 1: %v", err)
-	}
-
-	// Restart on the SAME configured directory: nothing may be reprocessed.
-	c2, err := arbitro.Connect(ctx, brokerAddr(),
-		arbitro.WithTimeout(5*time.Second),
-		arbitro.WithAckStoreDir(walDir),
-	)
-	if err != nil {
-		t.Fatalf("connect 2: %v", err)
-	}
-	defer c2.Close()
-
-	sub2, err := c2.Subscribe(ctx, stream, arbitro.ConsumerConfig{
-		Name:        "worker",
-		Filter:      stream + ".>",
-		AckPolicy:   arbitro.AckExplicit,
-		MaxInflight: 1000,
-		AckWait:     30 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("subscribe 2: %v", err)
-	}
-
-	reprocessed := 0
-	drain := time.NewTimer(3 * time.Second)
-	draining := true
-	for draining {
-		select {
-		case msg := <-sub2.Messages():
-			reprocessed++
-			msg.Ack()
-		case <-drain.C:
-			draining = false
-		}
-	}
-	if reprocessed != 0 {
-		t.Fatalf("dedup across restart failed: %d reprocessed", reprocessed)
-	}
-	c2.DeleteStream(ctx, stream)
 }
 
 // TestAckStoreEnvOverrideAgainstBroker: an operator can relocate the store with

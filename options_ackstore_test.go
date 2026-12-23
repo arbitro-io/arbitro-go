@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arbitro-io/arbitro-go/internal/ackstore"
 )
@@ -131,8 +132,9 @@ func TestConnectRejectsADirectoryAlreadyHeldByAnotherWriter(t *testing.T) {
 
 func TestFailedDialReleasesTheStoreDirectory(t *testing.T) {
 	dir := t.TempDir()
-	// Nothing listens on port 1; the dial fails after the WAL was opened.
-	if _, err := Connect(context.Background(), "127.0.0.1:1", WithAckStoreDir(dir)); err == nil {
+	// Nothing listens on port 1; the dial fails after the WAL was opened. Not
+	// every system refuses it at once.
+	if _, err := Connect(context.Background(), "127.0.0.1:1", WithAckStoreDir(dir), WithTimeout(50*time.Millisecond)); err == nil {
 		t.Fatal("expected the dial to fail")
 	}
 	// The directory must be free again — otherwise a retry loop would turn one

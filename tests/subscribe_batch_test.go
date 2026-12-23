@@ -6,7 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -21,24 +22,6 @@ import (
 // consumer's slice must come back naming ITS index, and its peers must stay
 // open — that is the whole point of a per-entry verdict.
 
-const batchQuiet = 700 * time.Millisecond
-
-func batchStream(t *testing.T, c *arbitro.Client, name string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := c.CreateStream(ctx, name, arbitro.StreamConfig{
-		SubjectFilter: name + ".>",
-	}); err != nil {
-		t.Fatalf("create stream: %v", err)
-	}
-	t.Cleanup(func() {
-		cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer ccancel()
-		_ = c.DeleteStream(cctx, name)
-	})
-}
-
 func wideCfg(name, stream string) arbitro.ConsumerConfig {
 	return arbitro.ConsumerConfig{
 		Name: name, Group: name, Fanout: true,
@@ -51,16 +34,12 @@ func wideCfg(name, stream string) arbitro.ConsumerConfig {
 // subscribes would.
 func TestSubscribeBatchSplitsIdentically(t *testing.T) {
 	c := connectT(t)
-	stream := uniqueName("gobatch")
-	batchStream(t, c, stream)
+	stream := newStream(t, c, "gobatch")
 
-	var mu sync.Mutex
-	orders, pay, all := []string{}, []string{}, []string{}
-	collect := func(dst *[]string) func(*arbitro.Msg) {
+	orders, pay, all := newCalls(), newCalls(), newCalls()
+	collect := func(dst *calls) func(*arbitro.Msg) {
 		return func(m *arbitro.Msg) {
-			mu.Lock()
-			*dst = append(*dst, m.Subject())
-			mu.Unlock()
+			dst.add(m.Subject())
 			m.Ack()
 		}
 	}
@@ -69,10 +48,10 @@ func TestSubscribeBatchSplitsIdentically(t *testing.T) {
 	defer cancel()
 	subs, err := c.SubscribeBatch(ctx, stream, wideCfg(uniqueName("gow"), stream),
 		[]arbitro.BatchSubscribeEntry{
-			{Filter: stream + ".orders.*", Handler: collect(&orders)},
-			{Filter: stream + ".payments.*", Handler: collect(&pay)},
+			{Filter: stream + ".orders.*", Handler: collect(orders)},
+			{Filter: stream + ".payments.*", Handler: collect(pay)},
 			// No filter — inherits the consumer's.
-			{Handler: collect(&all)},
+			{Handler: collect(all)},
 		})
 	if err != nil {
 		t.Fatalf("subscribe batch: %v", err)
@@ -103,18 +82,16 @@ func TestSubscribeBatchSplitsIdentically(t *testing.T) {
 	if err := c.PublishWait(ctx, stream, stream+".audit.trail", []byte("x")); err != nil {
 		t.Fatalf("publish audit: %v", err)
 	}
-	time.Sleep(batchQuiet)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(orders) != 3 {
-		t.Errorf("orders.* saw %d of 3: %v", len(orders), orders)
-	}
-	if len(pay) != 2 {
-		t.Errorf("payments.* saw %d of 2: %v", len(pay), pay)
-	}
-	if len(all) != 6 {
-		t.Errorf("the inherited catch-all saw %d of 6: %v", len(all), all)
+	// The last one is only for the catch-all: when it is there, they all are.
+	all.reach(t, 6)
+	aMoment()
+	for name, saw := range map[string]struct {
+		calls *calls
+		want  int
+	}{"orders.*": {orders, 3}, "payments.*": {pay, 2}, "the inherited catch-all": {all, 6}} {
+		if got := saw.calls.list(); len(got) != saw.want {
+			t.Errorf("%s saw %d of %d: %q", name, len(got), saw.want, got)
+		}
 	}
 }
 
@@ -122,8 +99,7 @@ func TestSubscribeBatchSplitsIdentically(t *testing.T) {
 // legal peers stay open.
 func TestSubscribeBatchNamesTheOffendingEntry(t *testing.T) {
 	c := connectT(t)
-	stream := uniqueName("gobadf")
-	batchStream(t, c, stream)
+	stream := newStream(t, c, "gobadf")
 
 	name := uniqueName("gonarrow")
 	// Deliberately narrow: a payments.* sibling escapes orders.>.
@@ -168,21 +144,16 @@ func TestSubscribeBatchNamesTheOffendingEntry(t *testing.T) {
 // that catches an id or route clobbered at scale.
 func TestSubscribeBatchHundred(t *testing.T) {
 	c := connectT(t)
-	stream := uniqueName("gohund")
-	batchStream(t, c, stream)
+	stream := newStream(t, c, "gohund")
 
 	const n = 100
-	var mu sync.Mutex
-	hits := make([]int, n)
+	hits := newCalls()
 	entries := make([]arbitro.BatchSubscribeEntry, n)
-	for i := 0; i < n; i++ {
-		i := i
+	for i := range entries {
 		entries[i] = arbitro.BatchSubscribeEntry{
 			Filter: fmt.Sprintf("%s.tenant%d.>", stream, i),
 			Handler: func(m *arbitro.Msg) {
-				mu.Lock()
-				hits[i]++
-				mu.Unlock()
+				hits.add(fmt.Sprintf("%d got %s", i, m.Data()))
 				m.Ack()
 			},
 		}
@@ -199,17 +170,19 @@ func TestSubscribeBatchHundred(t *testing.T) {
 	}
 
 	for i := 0; i < n; i++ {
-		if err := c.PublishWait(ctx, stream, fmt.Sprintf("%s.tenant%d.evt", stream, i), []byte("t")); err != nil {
+		if err := c.PublishWait(ctx, stream, fmt.Sprintf("%s.tenant%d.evt", stream, i), []byte(strconv.Itoa(i))); err != nil {
 			t.Fatalf("publish %d: %v", i, err)
 		}
 	}
-	time.Sleep(2 * time.Second)
-
-	mu.Lock()
-	defer mu.Unlock()
-	for i, got := range hits {
-		if got != 1 {
-			t.Errorf("subscription %d saw %d messages, want 1", i, got)
+	hits.reach(t, n)
+	aMoment()
+	got := hits.list()
+	for i := range n {
+		if !slices.Contains(got, fmt.Sprintf("%d got %d", i, i)) {
+			t.Errorf("subscription %d did not get its message", i)
 		}
+	}
+	if len(got) != n {
+		t.Errorf("%d messages came, want %d", len(got), n)
 	}
 }

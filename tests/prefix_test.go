@@ -21,18 +21,6 @@ func prefixedStream(t *testing.T) (c *arbitro.Client, stream string) {
 	return c, stream
 }
 
-func arrives(t *testing.T, sub *arbitro.Subscription, want string) {
-	t.Helper()
-	select {
-	case m := <-sub.Messages():
-		if string(m.Data()) != want {
-			t.Errorf("got %q, want %q", m.Data(), want)
-		}
-	case <-time.After(time.Second):
-		t.Errorf("%q did not come", want)
-	}
-}
-
 func TestNoFilterIsEverythingForAClientWithAPrefix(t *testing.T) {
 	c, stream := prefixedStream(t)
 	plain, err := c.Subscribe(ctx, stream, arbitro.ConsumerConfig{Name: "plain", Fanout: true})

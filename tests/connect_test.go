@@ -27,7 +27,8 @@ func TestConnectRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	_, err := arbitro.Connect(ctx, "127.0.0.1:19999", arbitro.WithTimeout(1*time.Second))
+	// Not every system refuses it at once.
+	_, err := arbitro.Connect(ctx, "127.0.0.1:1", arbitro.WithTimeout(100*time.Millisecond))
 	if err == nil {
 		t.Fatal("expected connection refused error")
 	}

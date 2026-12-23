@@ -34,32 +34,6 @@ func TestReconnectAfterClose(t *testing.T) {
 	}
 }
 
-func TestReconnectPublishAfterBrokerDrop(t *testing.T) {
-	client := connectT(t)
-	ctx := context.Background()
-	stream := uniqueName("reconn-pub")
-
-	_, err := client.CreateStream(ctx, stream, arbitro.StreamConfig{
-		SubjectFilter: stream + ".>",
-		MaxMsgs:       10000,
-		Journal:       arbitro.JournalTolerant,
-	})
-	if err != nil {
-		t.Fatalf("create stream: %v", err)
-	}
-	defer client.DeleteStream(ctx, stream)
-
-	// Publish should work
-	err = client.Publish(ctx, stream, stream+".test", []byte("before-drop"))
-	if err != nil {
-		t.Fatalf("publish before: %v", err)
-	}
-
-	// Note: to fully test reconnect we'd need to kill the broker process.
-	// This test verifies the client handles closed connections gracefully.
-	t.Log("publish succeeded — reconnect test requires broker restart (manual)")
-}
-
 func TestMultipleConnectionsConcurrent(t *testing.T) {
 	ctx := context.Background()
 	const N = 5

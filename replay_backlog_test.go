@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -35,13 +36,29 @@ func replayAddr() string {
 	return "127.0.0.1:9898"
 }
 
+func dialReplay() (*Client, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return Connect(ctx, replayAddr())
+}
+
+// noBroker is asked once: not every system refuses a dial at once.
+var noBroker = sync.OnceValue(func() error {
+	c, err := dialReplay()
+	if err == nil {
+		c.Close()
+	}
+	return err
+})
+
 func dialOrSkip(t *testing.T) *Client {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	c, err := Connect(ctx, replayAddr())
-	if err != nil {
+	if err := noBroker(); err != nil {
 		t.Skipf("no broker at %s: %v", replayAddr(), err)
+	}
+	c, err := dialReplay()
+	if err != nil {
+		t.Fatalf("connect: %v", err)
 	}
 	return c
 }
@@ -159,9 +176,9 @@ func drainExactly(t *testing.T, stream string, expected int, timeout time.Durati
 }
 
 // TestReplaySaturationNeverDrops hammers the fire-and-forget path without ever
-// awaiting the broker — the case that fills the outbound queue. Go answers
-// backpressure by blocking rather than erroring, so every message the call
-// accepts must land.
+// awaiting the broker — the case that fills the outbound queue. A full queue is
+// ErrQueueFull and the message was not taken; every one the call accepts must
+// land.
 func TestReplaySaturationNeverDrops(t *testing.T) {
 	admin := dialOrSkip(t)
 	defer admin.Close()
@@ -176,19 +193,33 @@ func TestReplaySaturationNeverDrops(t *testing.T) {
 	}
 	defer func() { _ = admin.DeleteStream(context.Background(), name) }()
 
-	pub, err := Connect(ctx, replayAddr())
+	pub, err := Connect(ctx, replayAddr(), WithWriteQueue(256, 0))
 	if err != nil {
 		t.Fatalf("publisher connect: %v", err)
 	}
 	defer pub.Close()
+	streamID, err := pub.ResolveStreamID(ctx, name)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
 
 	const total = 20000
-	for i := 0; i < total; i++ {
+	refused := 0
+	for i := 0; i < total; {
 		p := make([]byte, 64)
 		binary.LittleEndian.PutUint32(p, uint32(i))
-		if err := pub.Publish(ctx, name, name+".evt", p); err != nil {
+		switch err := pub.PublishFireAndForget(streamID, name+".evt", p); err {
+		case nil:
+			i++
+		case ErrQueueFull:
+			refused++
+			time.Sleep(time.Millisecond)
+		default:
 			t.Fatalf("publish %d: %v", i, err)
 		}
+	}
+	if refused == 0 {
+		t.Fatal("the queue was never full")
 	}
 
 	seen := drainExactly(t, name, total, 60*time.Second)

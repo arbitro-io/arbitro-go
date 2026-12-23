@@ -10,16 +10,6 @@ import (
 	"github.com/arbitro-io/arbitro-go"
 )
 
-// outsideStream is one whose messages start instances.
-func outsideStream(t *testing.T, c *arbitro.Client, prefix string) string {
-	t.Helper()
-	stream := uniqueName(prefix)
-	_, err := c.CreateStream(ctx, stream, arbitro.StreamConfig{SubjectFilter: stream + ".>"})
-	check(t, err)
-	t.Cleanup(func() { c.DeleteStream(ctx, stream) })
-	return stream
-}
-
 func says(all *calls, what string) arbitro.StepFunc {
 	return func(s arbitro.StepContext) ([]byte, error) {
 		all.add(what + "(" + string(s.Input) + ")")
@@ -29,7 +19,7 @@ func says(all *calls, what string) arbitro.StepFunc {
 
 func TestWorkflowHappyPath(t *testing.T) {
 	c, all := connectT(t), newCalls()
-	stream := outsideStream(t, c, "wf-happy")
+	stream := newStream(t, c, "wf-happy")
 	started(t, c.Workflow(uniqueName("happy")).Trigger(stream+".created").TriggerStream(stream).
 		Step("validate", says(all, "validate")).Step("process", says(all, "process")).Step("notify", says(all, "notify")))
 	check(t, c.Publish(ctx, stream, stream+".created", []byte("order")))
@@ -38,7 +28,7 @@ func TestWorkflowHappyPath(t *testing.T) {
 
 func TestWorkflowSagaCompensation(t *testing.T) {
 	c, undone := connectT(t), newCalls()
-	stream := outsideStream(t, c, "wf-saga")
+	stream := newStream(t, c, "wf-saga")
 	started(t, c.Workflow(uniqueName("saga")).Trigger(stream+".created").TriggerStream(stream).MaxRetries(1).
 		Step("charge", says(newCalls(), "charged")).
 		Compensate("charge", func(s arbitro.StepContext) error { undone.add("undo " + string(s.Input)); return nil }).
@@ -52,7 +42,7 @@ func TestWorkflowSagaCompensation(t *testing.T) {
 // survive the trip through the broker into the next step.
 func TestWorkflowJSONHelpersRoundTrip(t *testing.T) {
 	c, last := connectT(t), newCalls()
-	stream := outsideStream(t, c, "wf-json")
+	stream := newStream(t, c, "wf-json")
 	type order struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
@@ -140,7 +130,7 @@ func TestWorkflowTriggerWithIDIdempotent(t *testing.T) {
 
 func TestWorkflowSource(t *testing.T) {
 	c, runs := connectT(t), newCalls()
-	first, second := outsideStream(t, c, "wfsrc-a"), outsideStream(t, c, "wfsrc-b")
+	first, second := newStream(t, c, "wfsrc-a"), newStream(t, c, "wfsrc-b")
 	started(t, c.Workflow(uniqueName("source")).Source(first, first+".orders.>").Source(second, second+".>").
 		Step("process", ends(runs)))
 	check(t, c.Publish(ctx, first, first+".orders.new", []byte("a")))
