@@ -5,7 +5,6 @@ package tests
 import (
 	"encoding/binary"
 	"os"
-	"os/exec"
 	"testing"
 	"time"
 
@@ -105,9 +104,6 @@ func TestWhatIsFinishedDoesNotStayOnTheDisk(t *testing.T) {
 	}
 }
 
-// partOf names the workflow for the process that a test starts itself in.
-const partOf = "ARBITRO_TEST_PART_OF"
-
 func TestTwoProcessesNeverGiveTheSameID(t *testing.T) {
 	if name := os.Getenv(partOf); name != "" {
 		wf := started(t, connectT(t).Workflow(name).Trigger("unused").Step("one", done))
@@ -118,10 +114,6 @@ func TestTwoProcessesNeverGiveTheSameID(t *testing.T) {
 	}
 	name := uniqueName("ids")
 	for range 2 {
-		again := exec.Command(os.Args[0], "-test.run=^TestTwoProcessesNeverGiveTheSameID$", "-test.v")
-		again.Env = append(os.Environ(), partOf+"="+name)
-		if out, err := again.CombinedOutput(); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
+		check(t, inAnotherProcess(t, name))
 	}
 }

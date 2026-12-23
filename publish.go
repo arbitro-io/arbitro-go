@@ -15,7 +15,7 @@ import (
 // IdempotencyWindow.
 func (c *Client) Publish(ctx context.Context, stream, subject string, payload []byte, opts ...PublishOption) error {
 	msgID := msgIDOf(opts)
-	return c.publishWait(ctx, stream, subject, msgID, len(payload), func(seq uint64, streamID uint32, subject []byte) []byte {
+	return c.publishWait(ctx, stream, c.prefixed(subject), msgID, len(payload), func(seq uint64, streamID uint32, subject []byte) []byte {
 		return proto.EncodePublish(seq, streamID, subject, msgID, payload, proto.FlagAckReq)
 	})
 }
@@ -35,7 +35,7 @@ func (c *Client) PublishWait(ctx context.Context, stream, subject string, payloa
 // A message id (WithMsgID) counts as seen from now, not from when it is due.
 func (c *Client) PublishDelayed(ctx context.Context, stream, subject string, payload []byte, delay time.Duration, opts ...PublishOption) error {
 	msgID := msgIDOf(opts)
-	return c.publishWait(ctx, stream, subject, msgID, len(payload), func(seq uint64, streamID uint32, subject []byte) []byte {
+	return c.publishWait(ctx, stream, c.prefixed(subject), msgID, len(payload), func(seq uint64, streamID uint32, subject []byte) []byte {
 		return proto.EncodePublishDelayed(seq, streamID, subject, msgID, payload, uint64(delay.Milliseconds()), proto.FlagAckReq)
 	})
 }
@@ -52,7 +52,7 @@ func (c *Client) PublishWithHeaders(ctx context.Context, stream, subject string,
 	}
 	extended := proto.EncodeExtendedPayload(payload, entries)
 	msgID := headers[proto.HdrMsgID]
-	return c.publishWait(ctx, stream, subject, msgID, len(extended), func(seq uint64, streamID uint32, subject []byte) []byte {
+	return c.publishWait(ctx, stream, c.prefixed(subject), msgID, len(extended), func(seq uint64, streamID uint32, subject []byte) []byte {
 		return proto.EncodePublishWithHeaders(seq, streamID, subject, msgID, extended, proto.FlagAckReq)
 	})
 }
@@ -68,12 +68,13 @@ func msgIDOf(opts []PublishOption) []byte {
 	return []byte(po.msgID)
 }
 
-// publishWait is every publish that waits for the broker.
+// publishWait is every publish that waits for the broker. The subject goes as
+// it is.
 func (c *Client) publishWait(
 	ctx context.Context, stream, subject string, msgID []byte, payloadLen int,
 	encode func(seq uint64, streamID uint32, subject []byte) []byte,
 ) error {
-	subj := []byte(c.prefixed(subject))
+	subj := []byte(subject)
 	err := checkMessage(len(subj), len(msgID), payloadLen)
 	var streamID uint32
 	if err == nil {

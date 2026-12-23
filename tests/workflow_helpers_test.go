@@ -14,6 +14,9 @@ import (
 	"github.com/arbitro-io/arbitro-go"
 )
 
+// patience is how long a test waits for what must happen.
+const patience = 5 * time.Second
+
 // calls remembers what handlers were called with.
 type calls struct {
 	mu   sync.Mutex
@@ -43,7 +46,7 @@ func (c *calls) list() []string {
 // reach waits until there are n, and returns them all.
 func (c *calls) reach(t *testing.T, n int) []string {
 	t.Helper()
-	late := time.After(5 * time.Second)
+	late := time.After(patience)
 	for {
 		if all := c.list(); len(all) >= n {
 			return all
@@ -51,7 +54,7 @@ func (c *calls) reach(t *testing.T, n int) []string {
 		select {
 		case <-c.more:
 		case <-late:
-			t.Fatalf("%q: not %d within 5s", c.list(), n)
+			t.Fatalf("%q: not %d within %v", c.list(), n, patience)
 		}
 	}
 }

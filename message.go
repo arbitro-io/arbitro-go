@@ -80,9 +80,12 @@ func (m *Msg) reply(ctx context.Context, payload []byte) error {
 	if len(rt) < 6 || rt[0] != ReplyToMagic {
 		return errNoReplyAddress
 	}
-	streamID := binary.LittleEndian.Uint32(rt[1:5])
-	seq := m.client.conn.NextSeq()
-	return m.client.conn.Send(ctx, proto.EncodePublish(seq, streamID, rt[5:], nil, payload, proto.FlagNone))
+	streamID, subject := binary.LittleEndian.Uint32(rt[1:5]), rt[5:]
+	err := checkMessage(len(subject), 0, len(payload))
+	if err == nil {
+		err = m.client.conn.Send(ctx, proto.EncodePublish(m.client.conn.NextSeq(), streamID, subject, nil, payload, proto.FlagNone))
+	}
+	return m.client.published(err)
 }
 
 // Seq returns the delivery sequence number.
