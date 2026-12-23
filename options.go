@@ -240,7 +240,10 @@ func WithReconnect(enabled bool, maxRetries int, interval time.Duration) Option 
 	}
 }
 
-// WithPrefix sets a subject prefix applied to all publish/subscribe operations.
+// WithPrefix sets a subject prefix applied to all publish/subscribe operations:
+// to the subjects, the filters and the subject limits. No filter is everything
+// below the prefix. The SubjectFilter of a stream and the subject of
+// PublishFireAndForget are taken as they are.
 func WithPrefix(prefix string) Option {
 	return func(o *clientOptions) { o.prefix = prefix }
 }

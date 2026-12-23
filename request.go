@@ -82,6 +82,14 @@ func (c *Client) prefixed(subject string) string {
 	return c.opts.prefix + "." + subject
 }
 
+// prefixedFilter is prefixed for a filter, where none means everything.
+func (c *Client) prefixedFilter(filter string) string {
+	if filter == "" && c.opts.prefix != "" {
+		filter = ">"
+	}
+	return c.prefixed(filter)
+}
+
 // ResolveStreamID resolves the stream name to its broker-assigned numeric ID.
 // Cache the result and pass it to PublishFireAndForget for maximum throughput.
 func (c *Client) ResolveStreamID(ctx context.Context, stream string) (uint32, error) {

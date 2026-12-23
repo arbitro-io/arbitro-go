@@ -2,6 +2,7 @@ package arbitro
 
 import (
 	"context"
+	"slices"
 
 	"github.com/arbitro-io/arbitro-go/internal/proto"
 )
@@ -73,7 +74,11 @@ func (c *Client) ensureConsumer(ctx context.Context, stream string, cfg Consumer
 		return 0, err
 	}
 	cfg.Name, cfg.Group = resolveConsumerNaming(cfg.Name, cfg.Group, stream)
-	cfg.Filter = c.prefixed(cfg.Filter)
+	cfg.Filter = c.prefixedFilter(cfg.Filter)
+	cfg.MaxSubjectInflights = slices.Clone(cfg.MaxSubjectInflights)
+	for i, limit := range cfg.MaxSubjectInflights {
+		cfg.MaxSubjectInflights[i].Pattern = c.prefixedFilter(limit.Pattern)
+	}
 	id, err := c.createConsumer(ctx, streamID, cfg)
 	c.forgetIfGone(stream, err)
 	return id, err

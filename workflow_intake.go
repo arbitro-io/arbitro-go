@@ -39,7 +39,7 @@ func (b *WorkflowBuilder) takeFrom(ctx context.Context, w *workflowWorker, o out
 	if err != nil {
 		return in, err
 	}
-	in.from, err = b.join(ctx, stream, o.stream, w.names.internal(o.group), b.client.prefixed(o.subject))
+	in.from, err = b.join(ctx, stream, o.stream, w.names.internal(o.group), b.client.prefixedFilter(o.subject))
 	in.do = func(m *Msg) error {
 		err := w.begin(context.Background(), fmt.Sprintf("%d-%d%s", stream, m.Seq(), o.end), m.Data())
 		if IsDuplicate(err) {
