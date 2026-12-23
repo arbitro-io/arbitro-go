@@ -86,6 +86,24 @@ func (c *Client) publishWait(
 	return c.published(err)
 }
 
+// publishTo is a publish below the names: to the stream with this id, under
+// exactly this subject. It returns the seq of the message, 0 of a delayed one.
+func (c *Client) publishTo(
+	ctx context.Context, streamID uint32, subject, msgID string, payload []byte, delay time.Duration,
+) (uint64, error) {
+	if err := checkMessage(len(subject), len(msgID), len(payload)); err != nil {
+		return 0, c.published(err)
+	}
+	stored, err := c.ask(ctx, "publish", func(seq uint64) ([]byte, error) {
+		subj, id := []byte(subject), []byte(msgID)
+		if delay > 0 {
+			return proto.EncodePublishDelayed(seq, streamID, subj, id, payload, uint64(delay.Milliseconds()), proto.FlagAckReq), nil
+		}
+		return proto.EncodePublish(seq, streamID, subj, id, payload, proto.FlagAckReq), nil
+	})
+	return stored, c.published(err)
+}
+
 // forgetIfGone makes the next publish ask for the id again: a stream that was
 // deleted and created again has another one.
 func (c *Client) forgetIfGone(stream string, err error) {

@@ -72,7 +72,15 @@ func (c *Client) ensureConsumer(ctx context.Context, stream string, cfg Consumer
 	if err != nil {
 		return 0, err
 	}
-	name, group := resolveConsumerNaming(cfg.Name, cfg.Group, stream)
+	cfg.Name, cfg.Group = resolveConsumerNaming(cfg.Name, cfg.Group, stream)
+	cfg.Filter = c.prefixed(cfg.Filter)
+	id, err := c.createConsumer(ctx, streamID, cfg)
+	c.forgetIfGone(stream, err)
+	return id, err
+}
+
+// createConsumer sends cfg as it is: no default, no prefix.
+func (c *Client) createConsumer(ctx context.Context, streamID uint32, cfg ConsumerConfig) (uint32, error) {
 	var deliverMode uint32 = 1 // Queue
 	if cfg.Fanout {
 		deliverMode = 0 // Fanout
@@ -80,13 +88,12 @@ func (c *Client) ensureConsumer(ctx context.Context, stream string, cfg Consumer
 	id, err := c.ask(ctx, "create consumer", func(seq uint64) ([]byte, error) {
 		return proto.EncodeCreateConsumer(
 			seq, streamID,
-			[]byte(name), []byte(group), []byte(c.prefixed(cfg.Filter)),
+			[]byte(cfg.Name), []byte(cfg.Group), []byte(cfg.Filter),
 			cfg.MaxInflight, cfg.AckPolicy, cfg.DeliverPolicy, deliverMode,
 			uint32(cfg.AckWait.Milliseconds()), cfg.StartSeq,
 			subjectLimits(cfg.MaxSubjectInflights),
 		)
 	})
-	c.forgetIfGone(stream, err)
 	return uint32(id), err
 }
 

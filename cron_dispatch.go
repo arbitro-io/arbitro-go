@@ -2,7 +2,6 @@ package arbitro
 
 import (
 	"fmt"
-	"runtime/debug"
 	"time"
 
 	"github.com/arbitro-io/arbitro-go/internal/conn"
@@ -51,16 +50,6 @@ func (c *Client) runCron(e *cronEntry, fire CronFire) bool {
 		c.conn.Logger().Warn("arbitro: a cron handler failed", "cron", fire.Name, "fire", fire.Index, "error", err)
 	}
 	return err == nil
-}
-
-// recovered makes an error of a panic in the application's code.
-func recovered(handler func() error) (err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
-		}
-	}()
-	return handler()
 }
 
 func (c *Client) cronAck(name string, ok bool) error {

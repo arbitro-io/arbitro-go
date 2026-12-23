@@ -9,6 +9,20 @@ const (
 	JournalStrict   uint32 = 2
 )
 
+// Wire values pinned to arbitro-proto/src/config/stream.rs — DO NOT reorder.
+
+// Retention policies: when a stream lets go of a message.
+const (
+	RetentionLimits    uint32 = 0 // only by the limits of the stream
+	RetentionWorkQueue uint32 = 2 // as soon as it is acked, too
+)
+
+// Discard policies: what a publish does once MaxMsgs or MaxBytes is met.
+const (
+	DiscardOld uint32 = 0 // the oldest message makes room for it
+	DiscardNew uint32 = 1 // it is refused with ErrCodeStreamFull
+)
+
 // Wire values pinned to arbitro-proto/src/config/consumer.rs — DO NOT reorder.
 
 // Ack policies for consumer delivery.
@@ -32,6 +46,8 @@ type StreamConfig struct {
 	MaxAge            time.Duration
 	Replicas          uint32
 	Journal           uint32
+	Retention         uint32
+	Discard           uint32
 	IdempotencyWindow time.Duration
 }
 

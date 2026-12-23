@@ -13,7 +13,7 @@ func (c *Client) CreateStream(ctx context.Context, name string, cfg StreamConfig
 		return proto.EncodeCreateStream(
 			seq, []byte(name), []byte(cfg.SubjectFilter),
 			cfg.MaxMsgs, cfg.MaxBytes, uint64(cfg.MaxAge.Seconds()),
-			cfg.Replicas, cfg.Journal, 0, 0,
+			cfg.Replicas, cfg.Journal, cfg.Retention, cfg.Discard,
 			uint32(cfg.IdempotencyWindow.Milliseconds()),
 		)
 	})
