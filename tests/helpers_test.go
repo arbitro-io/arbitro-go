@@ -5,6 +5,7 @@ package tests
 import (
 	"context"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func connectT(t *testing.T) *arbitro.Client {
 	return client
 }
 
+// uniqueName differs between two calls and between two runs against one broker.
 func uniqueName(prefix string) string {
-	return prefix + "-" + time.Now().Format("150405-000")
+	return prefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }

@@ -5,6 +5,10 @@ import "encoding/binary"
 // HeaderSize is the fixed size of every V2 frame header (and Envelope header).
 const HeaderSize = 16
 
+// MaxFrameBodyBytes mirrors arbitro-proto's MAX_FRAME_BODY_BYTES: no peer sends
+// a longer body, so a longer length is not a length.
+const MaxFrameBodyBytes = 256 << 20
+
 // Header represents a decoded V2 frame header.
 type Header struct {
 	Action     uint16

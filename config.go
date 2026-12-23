@@ -145,13 +145,10 @@ type MetricsSnapshot struct {
 	// PublishErrors counts failed Publish/PublishAsync/PublishBatch/
 	// PublishDelayed/PublishWithHeaders/PublishFireAndForget calls (G14).
 	PublishErrors uint64
-	// AcksDeferred is a live gauge: the number of ack-reliability hot-tier
-	// entries (internal/ackrel.Relay) not yet broker-confirmed.
-	AcksDeferred uint64
-	// AcksConfirmed is a cumulative counter of hot-tier entries purged by
-	// AckBatchResp/AckStateRep (broker confirmation).
-	AcksConfirmed uint64
-	// AcksExpired is a cumulative counter of hot-tier entries dropped by
-	// the TTL sweep without ever being broker-confirmed.
-	AcksExpired uint64
+	// AckStoreErrors counts what the redelivery-dedup store could not write.
+	// A redelivery of such a message runs its handler again.
+	AckStoreErrors uint64
+	// UnknownFrames counts frames of the broker that this client does not
+	// know: more than zero says that the broker is newer than the client.
+	UnknownFrames uint64
 }

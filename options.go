@@ -13,14 +13,17 @@ import (
 type Option func(*clientOptions)
 
 type clientOptions struct {
-	timeout   time.Duration
-	reconnect bool
-	maxRetries int
-	retryInterval time.Duration
-	prefix    string
-	tlsConfig *tls.Config
-	logger    *slog.Logger
-	keepAlive KeepAlive
+	timeout        time.Duration // of one attempt to connect
+	requestTimeout time.Duration
+	reconnect      bool
+	maxRetries     int
+	retryInterval  time.Duration
+	prefix         string
+	tlsConfig      *tls.Config
+	logger         *slog.Logger
+	keepAlive      KeepAlive
+	// maxBufferedBytes: see WithMaxBufferedBytes.
+	maxBufferedBytes int64
 	// authToken is the bearer token sent in the handshake. Empty = no Auth
 	// frame. See WithAuthToken.
 	authToken string
@@ -75,12 +78,13 @@ func defaultKeepAlive() KeepAlive {
 
 func defaultOptions() clientOptions {
 	return clientOptions{
-		timeout:       5 * time.Second,
-		reconnect:     true,
-		maxRetries:    10,
-		retryInterval: 500 * time.Millisecond,
-		keepAlive:     defaultKeepAlive(),
-		ackDedup:      true, // in-memory dedup on by default
+		timeout:        5 * time.Second,
+		requestTimeout: 30 * time.Second,
+		reconnect:      true,
+		maxRetries:     10,
+		retryInterval:  500 * time.Millisecond,
+		keepAlive:      defaultKeepAlive(),
+		ackDedup:       true, // in-memory dedup on by default
 		// Env fallback so a deployment can turn auth on without a code change.
 		// WithAuthToken overrides it — options are applied after defaults.
 		authToken: os.Getenv("ARBITRO_TOKEN"),
@@ -210,9 +214,21 @@ func WithWriteQueue(cap int, maxBlock time.Duration) Option {
 	}
 }
 
-// WithTimeout sets the default timeout for management operations.
+// WithMaxBufferedBytes sets how much the subscriptions may hold between them of
+// what the application has not taken yet. Past it the client stops reading, and
+// the broker waits. Zero keeps 64 MiB.
+func WithMaxBufferedBytes(n int64) Option {
+	return func(o *clientOptions) { o.maxBufferedBytes = n }
+}
+
+// WithTimeout sets how long one attempt to connect may take (TCP, TLS and the
+// handshake together; 5s unless set) and how long a request waits for its reply
+// when its context has no deadline (30s unless set).
 func WithTimeout(d time.Duration) Option {
-	return func(o *clientOptions) { o.timeout = d }
+	return func(o *clientOptions) {
+		o.timeout = d
+		o.requestTimeout = d
+	}
 }
 
 // WithReconnect enables/disables automatic reconnection.

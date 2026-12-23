@@ -122,9 +122,6 @@ func (s *Service) Request(ctx context.Context, target, method string, payload []
 	binary.LittleEndian.PutUint32(replyTo[1:5], s.streamID)
 	copy(replyTo[5:], replySubject)
 
-	seq := s.client.getConn().NextSeq()
-	frame := proto.EncodePublishWithReply(seq, targetStreamID, subject, replyTo, nil, payload, proto.FlagAckReq)
-
 	ch := make(chan []byte, 1)
 	s.pending.Store(corrID, ch)
 	defer s.pending.Delete(corrID)
@@ -132,7 +129,9 @@ func (s *Service) Request(ctx context.Context, target, method string, payload []
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	_, err = s.client.getConn().SendExpectReply(tctx, frame, seq)
+	_, err = s.client.request(tctx, func(seq uint64) ([]byte, error) {
+		return proto.EncodePublishWithReply(seq, targetStreamID, subject, replyTo, nil, payload, proto.FlagAckReq), nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -152,9 +151,7 @@ func (s *Service) Send(ctx context.Context, target, method string, payload []byt
 		return err
 	}
 	subject := []byte(svcPrefix + target + methodInfix + method)
-	seq := s.client.getConn().NextSeq()
-	frame := proto.EncodePublish(seq, targetStreamID, subject, nil, payload, proto.FlagAckReq)
-	return s.client.getConn().TrySend(frame)
+	return s.client.publishNow(targetStreamID, subject, nil, payload)
 }
 
 // Close shuts down the service and cancels pending requests.
@@ -216,7 +213,10 @@ func (s *Service) dispatch(msg *Msg) {
 				return
 			}
 			if len(resp) > 0 && hasReply {
-				msg.reply(resp)
+				if err := msg.reply(context.Background(), resp); err != nil {
+					msg.Nack()
+					return
+				}
 			}
 			msg.Ack()
 		}()
@@ -230,24 +230,10 @@ func (s *Service) resolveStream(ctx context.Context, target string) (uint32, err
 	if val, ok := s.streamCache.Load(target); ok {
 		return val.(uint32), nil
 	}
-	streamName := "_svc-" + target
-	seq := s.client.getConn().NextSeq()
-	frame, err := proto.EncodeGetStream(seq, []byte(streamName))
+	id, err := s.client.resolveStreamID(ctx, "_svc-"+target)
 	if err != nil {
 		return 0, err
 	}
-	reply, err := s.client.getConn().SendExpectReply(ctx, frame, seq)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.client.checkReply(reply); err != nil {
-		return 0, err
-	}
-	body := reply[proto.HeaderSize:]
-	if len(body) < 8 {
-		return 0, &ArbitroError{Code: ErrCodeInternalError, Message: "resolve stream: reply too short"}
-	}
-	id := uint32(proto.RepOkRefSeq(body))
 	s.streamCache.Store(target, id)
 	return id, nil
 }
@@ -273,32 +259,15 @@ func (b *ServiceBuilder) Build(ctx context.Context) (*Service, error) {
 	streamFilter := svcPrefix + b.name + ".>"
 
 	// Create stream
-	seq := b.client.getConn().NextSeq()
-	frame, err := proto.EncodeCreateStream(seq, []byte(streamName), []byte(streamFilter), 0, 0, 3600, 1, 0, 0, 0, 0)
-	if err != nil {
-		return nil, fmt.Errorf("service encode create stream: %w", err)
-	}
-	reply, err := b.client.getConn().SendExpectReply(ctx, frame, seq)
-	if err != nil {
+	if _, err := b.client.UpsertStream(ctx, streamName, StreamConfig{
+		SubjectFilter: streamFilter, MaxAge: time.Hour, Replicas: 1,
+	}); err != nil {
 		return nil, fmt.Errorf("service create stream: %w", err)
 	}
-	if err := b.client.checkReply(reply); err != nil {
-		if !IsAlreadyExists(err) {
-			return nil, err
-		}
-		// Stream exists — resolve ID
-		id, err2 := b.client.resolveStreamID(ctx, streamName)
-		if err2 != nil {
-			return nil, err2
-		}
-		reply = make([]byte, proto.HeaderSize+8)
-		binary.LittleEndian.PutUint64(reply[proto.HeaderSize:], uint64(id))
+	streamID, err := b.client.resolveStreamID(ctx, streamName)
+	if err != nil {
+		return nil, err
 	}
-	body := reply[proto.HeaderSize:]
-	if len(body) < 8 {
-		return nil, &ArbitroError{Code: ErrCodeInternalError, Message: "create stream: reply too short"}
-	}
-	streamID := uint32(proto.RepOkRefSeq(body))
 
 	svc := &Service{
 		name:       b.name,
@@ -327,35 +296,21 @@ func (b *ServiceBuilder) Build(ctx context.Context) (*Service, error) {
 	workerGroup := "_svc-" + b.name + "-worker"
 	workerName := workerGroup + "-" + strconv.FormatUint(uint64(svc.instanceID), 10)
 
-	seq = b.client.getConn().NextSeq()
-	frame, err = proto.EncodeCreateConsumer(
-		seq, streamID,
-		[]byte(workerName), []byte(workerGroup), []byte(workerFilter),
-		uint16(maxInfl), AckExplicit, DeliverAll, 1, // Queue mode
-		30_000, 0, nil,
-	)
+	create := func(name, group, filter string, deliver, mode uint32) (uint32, error) {
+		id, err := b.client.ask(ctx, "create consumer", func(seq uint64) ([]byte, error) {
+			return proto.EncodeCreateConsumer(
+				seq, streamID, []byte(name), []byte(group), []byte(filter),
+				uint16(maxInfl), AckExplicit, deliver, mode, 30_000, 0, nil,
+			)
+		})
+		return uint32(id), err
+	}
+	workerConsumerID, err := create(workerName, workerGroup, workerFilter, DeliverAll, 1) // Queue mode
+	if IsAlreadyExists(err) {
+		workerConsumerID, err = b.client.resolveConsumerID(ctx, streamID, workerName)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("service create worker consumer: %w", err)
-	}
-	reply, err = b.client.getConn().SendExpectReply(ctx, frame, seq)
-	if err != nil {
-		return nil, err
-	}
-	var workerConsumerID uint32
-	if err := b.client.checkReply(reply); err != nil {
-		if !IsAlreadyExists(err) {
-			return nil, err
-		}
-		workerConsumerID, err = b.client.resolveConsumerID(ctx, streamID, workerName)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		body = reply[proto.HeaderSize:]
-		if len(body) < 8 {
-			return nil, &ArbitroError{Code: ErrCodeInternalError, Message: "create worker consumer: reply too short"}
-		}
-		workerConsumerID = uint32(proto.RepOkRefSeq(body))
 	}
 
 	// ── Reply consumer: per-instance group. ──
@@ -366,29 +321,10 @@ func (b *ServiceBuilder) Build(ctx context.Context) (*Service, error) {
 	replyFilter := svcPrefix + b.name + replyInfix + strconv.FormatUint(uint64(svc.instanceID), 10) + ".>"
 	replyName := "_svc-" + b.name + "-reply-" + strconv.FormatUint(uint64(svc.instanceID), 10)
 
-	seq = b.client.getConn().NextSeq()
-	frame, err = proto.EncodeCreateConsumer(
-		seq, streamID,
-		[]byte(replyName), []byte(replyName), []byte(replyFilter),
-		uint16(maxInfl), AckExplicit, DeliverNew, 0, // Fanout mode, per-instance group
-		30_000, 0, nil,
-	)
+	replyConsumerID, err := create(replyName, replyName, replyFilter, DeliverNew, 0) // Fanout mode
 	if err != nil {
 		return nil, fmt.Errorf("service create reply consumer: %w", err)
 	}
-	reply, err = b.client.getConn().SendExpectReply(ctx, frame, seq)
-	if err != nil {
-		return nil, err
-	}
-	var replyConsumerID uint32
-	if err := b.client.checkReply(reply); err != nil {
-		return nil, err
-	}
-	body = reply[proto.HeaderSize:]
-	if len(body) < 8 {
-		return nil, &ArbitroError{Code: ErrCodeInternalError, Message: "create reply consumer: reply too short"}
-	}
-	replyConsumerID = uint32(proto.RepOkRefSeq(body))
 
 	// Subscribe both consumers to the shared dispatcher.
 	for _, entry := range []struct {
@@ -398,26 +334,8 @@ func (b *ServiceBuilder) Build(ctx context.Context) (*Service, error) {
 		{workerConsumerID, workerFilter},
 		{replyConsumerID, replyFilter},
 	} {
-		filters := [][]byte{[]byte(entry.filter)}
-		sub := &Subscription{
-			client:     b.client,
-			id:         b.client.allocSubID(),
-			consumerID: entry.cid,
-			match:      newMatcher(filters[0]),
-			ch:         make(chan *Msg, subChanCap),
-			handler:    svc.dispatch,
-			closed:     make(chan struct{}),
-		}
-		b.client.registerSubscription(sub, filters)
-		b.client.activeSubs.Add(1)
-
-		seq = b.client.getConn().NextSeq()
-		subFrame, err := proto.EncodeSubscribe(seq, entry.cid, sub.id, filters)
-		if err != nil {
-			return nil, err
-		}
-		_, err = b.client.getConn().SendExpectReply(ctx, subFrame, seq)
-		if err != nil {
+		sub := b.client.newSubscription(entry.cid, [][]byte{[]byte(entry.filter)}, nil, svc.dispatch)
+		if err := b.client.openSubscription(ctx, sub); err != nil {
 			return nil, err
 		}
 	}

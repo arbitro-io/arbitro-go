@@ -106,11 +106,21 @@ func EncodeBatchNack(seq uint64, consumerID uint32, entries []NackEntry) []byte 
 // EncodePing builds a header-only Ping frame (16 bytes, no body).
 func EncodePing(seq uint64) []byte {
 	frame := make([]byte, HeaderSize)
-	EncodeHeader(frame, Header{
-		Action: ActionPing,
-		Flags:  FlagNone,
-		MsgLen: 0,
-		Seq:    seq,
-	})
+	EncodeHeader(frame, Header{Action: ActionPing, Seq: seq})
+	return frame
+}
+
+// EncodePong answers the broker's Ping with the same seq. Header only.
+func EncodePong(seq uint64) []byte {
+	frame := make([]byte, HeaderSize)
+	EncodeHeader(frame, Header{Action: ActionPong, Seq: seq})
+	return frame
+}
+
+// EncodeDisconnect builds the 24-byte goodbye: a header and 8 reserved bytes.
+func EncodeDisconnect() []byte {
+	const bodyLen = 8
+	frame := make([]byte, HeaderSize+bodyLen)
+	EncodeHeader(frame, Header{Action: ActionDisconnect, MsgLen: bodyLen})
 	return frame
 }

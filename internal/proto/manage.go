@@ -127,11 +127,14 @@ func DecodeSubscribeBatchReply(body []byte) (SubscribeBatchReply, error) {
 }
 
 type unsubscribePayload struct {
-	ConsumerID uint32 `json:"consumer_id"`
+	ConsumerID     uint32 `json:"consumer_id"`
+	SubscriptionID uint32 `json:"subscription_id"`
 }
 
-func EncodeUnsubscribe(seq uint64, consumerID uint32) ([]byte, error) {
-	return packCold(ActionUnsubscribe, seq, unsubscribePayload{ConsumerID: consumerID})
+// EncodeUnsubscribe retires one subscription. Without its id the broker would
+// retire every subscription this connection has on the consumer.
+func EncodeUnsubscribe(seq uint64, consumerID, subID uint32) ([]byte, error) {
+	return packCold(ActionUnsubscribe, seq, unsubscribePayload{ConsumerID: consumerID, SubscriptionID: subID})
 }
 
 // --- Stream management ---

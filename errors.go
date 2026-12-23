@@ -25,6 +25,15 @@ import (
 // Same alias pattern as ErrAckStoreLocked in options.go.
 var ErrQueueFull = conn.ErrQueueFull
 
+// ErrClosed reports that the client is over for good: Close was called, or the
+// connection was lost and will not come back. See Client.Closed.
+var ErrClosed = conn.ErrClosed
+
+// ErrDisconnected reports that the connection broke while a request was in
+// flight. The broker may have executed it or not. The client is reconnecting,
+// so the call can be made again.
+var ErrDisconnected = conn.ErrDisconnected
+
 // Error codes from the broker (wire-level uint16).
 //
 // These MUST track arbitro-proto's `ErrorCode` enum (crates/arbitro-proto/

@@ -32,8 +32,8 @@ func fakeHelloListener(t *testing.T) (addr string, closeFn func()) {
 	return ln.Addr().String(), func() { ln.Close() }
 }
 
-// TestDialPlainNoTLS confirms Dial() takes the plain net.Dialer path (not
-// tls.DialWithDialer) when Config.TLS is nil — the pre-G15 behavior must be
+// TestDialPlainNoTLS confirms dial() takes the plain net.Dialer path (not
+// tls.Dialer) when Config.TLS is nil — the pre-G15 behavior must be
 // unchanged for existing non-TLS callers.
 func TestDialPlainNoTLS(t *testing.T) {
 	addr, closeFn := fakeHelloListener(t)
@@ -42,9 +42,9 @@ func TestDialPlainNoTLS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	c, err := Dial(ctx, Config{Addr: addr, Timeout: time.Second})
+	c, err := dial(ctx, Config{Addr: addr, DialTimeout: time.Second})
 	if err != nil {
-		t.Fatalf("Dial (plain) unexpected error: %v", err)
+		t.Fatalf("dial (plain) unexpected error: %v", err)
 	}
 	defer c.Close()
 }
@@ -61,10 +61,10 @@ func TestDialWithTLSAttemptsHandshake(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	_, err := Dial(ctx, Config{
-		Addr:    addr,
-		Timeout: time.Second,
-		TLS:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test only
+	_, err := dial(ctx, Config{
+		Addr:        addr,
+		DialTimeout: time.Second,
+		TLS:         &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test only
 	})
 	if err == nil {
 		t.Fatal("expected a TLS handshake error when dialing a plain listener with TLS configured")
