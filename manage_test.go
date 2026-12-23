@@ -32,6 +32,25 @@ func TestAlreadyExistsIsARefusal(t *testing.T) {
 	}
 }
 
+// The wire counts an age in seconds, and 0 is for ever.
+func TestAnAgeIsRoundedUpToSeconds(t *testing.T) {
+	b := newFakeBroker(t)
+	c, _ := b.connect()
+	var asked struct {
+		Secs uint64 `json:"max_age_secs"`
+	}
+	b.on(proto.ActionCreateStream, func(s *fakeSession, f fakeFrame) {
+		_ = json.Unmarshal(f.body, &asked)
+		s.ok(f, 1)
+	})
+	for age, want := range map[time.Duration]uint64{0: 0, 500 * time.Millisecond: 1, 2 * time.Second: 2} {
+		_, err := c.CreateStream(context.Background(), "s", StreamConfig{MaxAge: age})
+		if err != nil || asked.Secs != want {
+			t.Errorf("%v: %d seconds, %v", age, asked.Secs, err)
+		}
+	}
+}
+
 // pages answers a list request out of `all` equal entries.
 func pages(all int, entry []byte) fakeAnswer {
 	return func(s *fakeSession, f fakeFrame) {

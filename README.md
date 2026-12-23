@@ -250,8 +250,6 @@ stream, _ := client.CreateStream(ctx, "orders", arbitro.StreamConfig{
     MaxMsgs:           1_000_000,
     MaxBytes:          1 << 30,
     MaxAge:            24 * time.Hour,
-    Replicas:          3,
-    Journal:           arbitro.JournalTolerant,
     Retention:         arbitro.RetentionLimits, // RetentionWorkQueue: an ack deletes it
     Discard:           arbitro.DiscardOld,      // DiscardNew: a full stream refuses
     IdempotencyWindow: 5 * time.Second,
@@ -551,7 +549,7 @@ Running several clients concurrently? Give each its own directory.
 
 ## Replication
 
-Replication is transparent to the client -- `Replicas` is set at `CreateStream` time. The client publishes normally; the broker handles replication internally.
+There is none yet: the broker keeps the messages of a stream on one node only, whatever `Replicas` says. `Journal` has no effect either. The broker keeps all its streams the same way, on disk when it has a data directory.
 
 ## Testing
 

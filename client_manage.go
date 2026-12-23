@@ -2,6 +2,7 @@ package arbitro
 
 import (
 	"context"
+	"math"
 
 	"github.com/arbitro-io/arbitro-go/internal/proto"
 )
@@ -12,7 +13,7 @@ func (c *Client) CreateStream(ctx context.Context, name string, cfg StreamConfig
 	id, err := c.ask(ctx, "create stream", func(seq uint64) ([]byte, error) {
 		return proto.EncodeCreateStream(
 			seq, []byte(name), []byte(cfg.SubjectFilter),
-			cfg.MaxMsgs, cfg.MaxBytes, uint64(cfg.MaxAge.Seconds()),
+			cfg.MaxMsgs, cfg.MaxBytes, uint64(math.Ceil(cfg.MaxAge.Seconds())),
 			cfg.Replicas, cfg.Journal, cfg.Retention, cfg.Discard,
 			uint32(cfg.IdempotencyWindow.Milliseconds()),
 		)

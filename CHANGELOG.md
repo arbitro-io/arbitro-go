@@ -71,6 +71,7 @@ subscription is slow or a process dies. The wire protocol is the same.
 - A subject or message id over 65,535 bytes was cut without a word. It is refused.
 - Closing one of several subscriptions of a consumer closed all of them on the
   broker.
+- A `MaxAge` under a second kept the messages for ever. It is rounded up.
 
 ### Fixed — calls that hung
 

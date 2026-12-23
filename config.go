@@ -44,8 +44,8 @@ type StreamConfig struct {
 	MaxMsgs           uint64
 	MaxBytes          uint64
 	MaxAge            time.Duration
-	Replicas          uint32
-	Journal           uint32
+	Replicas          uint32 // more than one has no effect yet
+	Journal           uint32 // without effect: all streams are kept the same way
 	Retention         uint32
 	Discard           uint32
 	IdempotencyWindow time.Duration
