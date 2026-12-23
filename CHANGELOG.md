@@ -5,6 +5,157 @@ All notable changes to `arbitro-go` are documented here. Format follows
 as git tags (`vX.Y.Z`); this file is the source of truth for what each tag
 contains.
 
+## [Unreleased]
+
+The client now does what the Rust client does when a connection breaks, a
+subscription is slow or a process dies. The wire protocol is the same.
+
+### Breaking
+
+- **"Already exists" is an error** of `CreateConsumer`, `UpsertConsumer`,
+  `UpsertStream` and `Subscribe`. The broker says it when it has no place for a
+  name, and nothing was created; the client took it for "it is there" and gave
+  you something that did not exist. Creating what is there was never an error,
+  and still is none. If you swallow `IsAlreadyExists`, stop doing that.
+- **`PublishAsync`, `Stream.PublishAsync` and `PublishBatchAsync` refuse a stream
+  that the client does not know** (`ErrCodeStreamNotFound`). They sent the message
+  to stream 0 and returned nil. Create the stream with this client, publish to it
+  once with `Publish`, or call `ResolveStreamID` before.
+- **`Subscribe` returns the refusal of the broker.** It gave you a subscription
+  that never received anything.
+- `MetricsSnapshot` has no `AcksDeferred`, `AcksConfirmed` and `AcksExpired` any
+  more: what they counted is gone. New are `AckStoreErrors` and `UnknownFrames`.
+- `ServiceBuilder.SetMaxInflight(0)` is no limit, as everywhere else. It was 1024,
+  which is still the default. More than 65,535 is an error of `Build`: 65,536
+  meant no limit.
+- `Service.Handle` returns a `*ServiceHandle`.
+- `WorkflowBuilder.MaxRetries` counts the retries after the first call, as in the
+  Rust client. A builder without a step, or with a compensation for a step that is
+  not there, is an error of `Start`.
+- `WorkflowHandle.Stop` waits for the handlers that run, and returns the error of
+  its context when that ends first.
+
+### Added
+
+- **`Client.Closed()`** — a channel that is closed when the client is over for
+  good, because of `Close` or because it gave up.
+- **`ErrClosed`** and **`ErrDisconnected`** — for `errors.Is`. The first says that
+  the client, service or subscription is over. The second says that the
+  connection broke while the call was waiting: the broker may have carried it out
+  or not, and the call can be made again.
+- **`Subscription.RecvBatch`** — takes the messages that are here, and waits only
+  when there is none. `Fetch` waits for all it was asked for.
+- **`WithMaxBufferedBytes`** — how much the subscriptions may hold of what you have
+  not taken yet, 64 MiB unless set. Past it the client stops reading.
+- `ServiceHandle.Stop` takes a handler away. `Service.Stopped()` is closed when the
+  last one has finished.
+- `StreamConfig.Retention` and `StreamConfig.Discard`, with their constants.
+- `PublishDelayed` takes options, so `WithMsgID` works with it.
+- `ErrCodePermissionDenied` (`0x0103`) and `ErrCodeInvalidSchedule` (`0x0601`).
+
+### Fixed — lost messages
+
+- With thousands of acks at once, some never left, and an ack right before
+  `Subscription.Close` or `Client.Close` was often lost: the broker delivered those
+  messages again. Of 20,000 acks before a `Close`, 7,081 were missing. Acks, nacks,
+  publishes and the rest now leave in the order of the calls, and `Close` waits
+  until the broker has read them.
+- `PublishAsync` messages that were queued when the client closed were dropped.
+- What was acked while the client was reconnecting was lost.
+- `PublishBatch` with more than 256 entries looked at the answer to the last part
+  only, and returned nil when an earlier one was refused.
+- A `*Stream` kept the id of its stream for ever. When somebody deleted the stream
+  and created it again, every `Publish` failed and `PublishAsync` went nowhere.
+- A subject or message id over 65,535 bytes was cut without a word. It is refused.
+- Closing one of several subscriptions of a consumer closed all of them on the
+  broker.
+
+### Fixed — calls that hung
+
+- One subscription that nobody drained stopped the whole client: no other
+  subscription got anything, and no call got its answer. `Subscribe` with more than
+  4,096 messages waiting never returned, and a handler could not publish and wait.
+- A call without a deadline waited for ever when the broker did not answer, and so
+  did `Connect` with TLS when the other side accepted the connection and said
+  nothing. `WithTimeout` counts for both.
+- `Close` left callers waiting, and could itself hang while the client was
+  reconnecting.
+- A subscription that the broker refused after a reconnect stayed open for
+  nothing, and so did those of a consumer that was deleted. They end.
+- The client did not answer the broker's own Ping.
+
+### Fixed — workflows
+
+**No workflow could start** on a broker that keeps streams apart (`0x0208`): two of
+its streams shared their subjects. Behind that, a workflow lost work whenever its
+process died:
+
+- All workers of a workflow share its tasks, and take over from one that died.
+  Several instances are handled at the same time; `MaxInflight` counts for all
+  workers together.
+- An instance that waits, and its timeout, are kept by the broker. They outlive the
+  process, and any worker can resume them.
+- An old timeout could end a later wait of the same instance, and an instance could
+  be resumed or cancelled only once.
+- Two processes gave their first instances the same ids, so one of the two was
+  dropped as a duplicate.
+- A handler that panicked ended the process. It is called again like one that
+  returns an error. A compensation, a resume and a timeout handler that fail are
+  tried again too.
+- A timeout without `OnTimeout`, and a context over the limit, are dead letters. The
+  instance just stopped.
+- Finished tasks no longer stay on the disk.
+
+If your broker still has streams of an older workflow, **delete
+`_wf_<name>_dlq` and `_wf_<name>_state`**: their subjects have moved, and `Start`
+fails with `0x0208` while they are there.
+
+### Fixed — services
+
+- Two processes of a service gave themselves the same number, and one could get the
+  reply to the request of the other.
+- Every instance left two consumers on the broker for ever. All instances share two
+  now. **Delete the old ones**, `_svc-<name>-worker-<n>` and
+  `_svc-<name>-reply-<n>`.
+- A handler for `get` was also called for `get_all`. It gets `get` and
+  `get.<anything>`, and of two that match the longer name counts.
+- A handler that panicked ended the process. It is called again after 250 ms, like
+  one that returns an error. A request that nobody could handle came back at once,
+  thousands of times a second.
+- `Service.Close` ends the requests that wait for a reply, and takes no more. It
+  went on taking requests that nobody answered.
+- A reply over 256 MiB cost the connection.
+
+### Fixed — crons
+
+- A handler that panicked ended the process. A panic is a failure of that fire.
+- The first fire could come before the handler was there, and got no answer. Nor
+  did a fire that no handler wanted.
+- A `Stop` that the broker refused left the cron without a handler.
+
+### Fixed — redelivery dedup
+
+- The client forgot what it had acked only when it subscribed, so one that stayed
+  connected remembered every message for ever.
+- With acks out of order, a message that was acked could run again.
+- The log could lose the name of a consumer when it was rewritten, and what that
+  one had acked with it.
+- The log is rewritten from 8 MiB on, not 64, and only when it has doubled. Acks
+  wait while that happens: about 35 ms instead of 230.
+
+### Fixed — `WithPrefix`
+
+- `Subscribe` and `QueueSubscribe` without a filter were refused (`0x0003`). They get
+  everything below the prefix.
+- The patterns of `MaxSubjectInflights` went without the prefix, so the limits did
+  nothing.
+
+### Documentation
+
+- Every example of the README compiles. It described a `WithHeaders` option and
+  `BatchEntry.Headers`, which never existed: use `PublishWithHeaders`.
+- Go 1.25 is what `go.mod` asks for. The README said 1.22.
+
 ## [0.8.0] — 2026-08-17
 
 ### Added — `SubscribeBatch`: N subscriptions in one round-trip

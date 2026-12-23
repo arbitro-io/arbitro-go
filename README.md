@@ -6,7 +6,7 @@ Full parity with the Rust and TypeScript clients, leveraging Go's concurrency pr
 
 ## Requirements
 
-- Go 1.22+
+- Go 1.25+
 - Arbitro broker reachable on `127.0.0.1:9898`
 
 ## Install
@@ -54,8 +54,9 @@ func main() {
     client.Publish(ctx, "orders", "orders.created", []byte(`{"id":1}`))
 
     sub, _ := client.Subscribe(ctx, "orders", arbitro.ConsumerConfig{
-        Name:   "workers",
-        Filter: "orders.>",
+        Name:      "workers",
+        Filter:    "orders.>",
+        AckPolicy: arbitro.AckExplicit,
     })
 
     for msg := range sub.Messages() {
@@ -76,15 +77,18 @@ err = client.Publish(ctx, "orders", "orders.created", payload,
     arbitro.WithMsgID("order-abc-123"),
 )
 
-// Async -- fire-and-forget, returns immediately. err is non-nil only when the
-// outbound queue had no room to take the frame (see "Bounded Backpressure").
+// Async -- fire-and-forget, returns immediately. nil says that the message is
+// queued. arbitro.ErrQueueFull: no room (see "Bounded Backpressure"). A stream
+// that this client has not seen yet is an error too: create it here, publish to
+// it once with Publish, or call ResolveStreamID.
 err = client.PublishAsync("orders", "orders.created", payload)
 
 // Fire-and-forget with pre-resolved stream ID (fastest path)
 streamID, _ := client.ResolveStreamID(ctx, "orders")
 err = client.PublishFireAndForget(streamID, "orders.created", payload)
 
-// Batch -- atomic, returns first seq
+// Batch -- waits until all of it is stored, returns first seq. More than 256
+// entries travel as several frames: after an error some of them may be stored.
 firstSeq, err := client.PublishBatch(ctx, "orders", []arbitro.BatchEntry{
     {Subject: "orders.a", Payload: payloadA},
     {Subject: "orders.b", Payload: payloadB, MsgID: "dedup-key"},
@@ -93,8 +97,10 @@ firstSeq, err := client.PublishBatch(ctx, "orders", []arbitro.BatchEntry{
 // Batch fire-and-forget (write-coalesced, highest throughput)
 err = client.PublishBatchAsync("orders", entries)
 
-// Delayed -- delivered after duration
-err = client.PublishDelayed(ctx, "orders", "orders.reminder", payload, 30*time.Second)
+// Delayed -- delivered after duration, seven days at most
+err = client.PublishDelayed(ctx, "orders", "orders.reminder", payload, 30*time.Second,
+    arbitro.WithMsgID("reminder-123"),
+)
 ```
 
 Request/reply is not a publish operation -- it belongs to a service. See the
@@ -105,39 +111,22 @@ Service section below.
 Attach arbitrary key-value metadata to messages. Headers are persisted alongside the payload and stripped on delivery -- consumers always receive only the user payload.
 
 ```go
-// Custom headers (tracing, routing metadata)
-err := client.Publish(ctx, "orders", "orders.created", payload,
-    arbitro.WithHeaders(map[string]string{
-        "trace-id": "abc-123",
-        "source":   "checkout-svc",
-    }),
-)
-
-// Headers + dedup
-err = client.Publish(ctx, "orders", "orders.created", payload,
-    arbitro.WithMsgID("order-abc-123"),
-    arbitro.WithHeaders(map[string]string{
-        "priority": "high",
-        "region":   "us-east-1",
-    }),
-)
-
-// Batch with per-entry headers
-firstSeq, err := client.PublishBatch(ctx, "orders", []arbitro.BatchEntry{
-    {Subject: "orders.a", Payload: payloadA, Headers: map[string]string{"priority": "high"}},
-    {Subject: "orders.b", Payload: payloadB, Headers: map[string]string{"priority": "low"}},
-})
+// Custom headers (tracing, routing metadata). "msg-id" is the dedup id too.
+err := client.PublishWithHeaders(ctx, "orders", "orders.created", map[string][]byte{
+    "trace-id": []byte("abc-123"),
+    "source":   []byte("checkout-svc"),
+    "msg-id":   []byte("order-abc-123"),
+}, payload)
 ```
-
-Headers use a zero-copy TLV wire format -- no serialization overhead. The broker persists them with the entry and strips them at delivery time. The client handles `string` → `[]byte` conversion internally.
 
 ## Subscribe
 
 ```go
 // Channel-based
 sub, _ := client.Subscribe(ctx, "orders", arbitro.ConsumerConfig{
-    Name:   "workers",
-    Filter: "orders.>",
+    Name:      "workers",
+    Filter:    "orders.>",
+    AckPolicy: arbitro.AckExplicit, // without it, what a dead worker had is lost
 })
 
 for msg := range sub.Messages() {
@@ -145,7 +134,8 @@ for msg := range sub.Messages() {
     msg.Ack()
 }
 
-// Multi-stream fan-in with select
+// Multi-stream fan-in with select. A closed channel gives nil for ever: take
+// `msg, ok` when the loop has to outlive one of them.
 select {
 case msg := <-ordersSub.Messages():
     processOrder(msg)
@@ -158,16 +148,29 @@ case <-ctx.Done():
 }
 
 // Callback mode (no channel overhead)
-sub, _ := client.Subscribe(ctx, "orders", cfg,
+handled, _ := client.Subscribe(ctx, "orders", cfg,
     arbitro.WithHandler(func(msg *arbitro.Msg) {
         process(msg.Data())
         msg.Ack()
     }),
 )
 
-// Pull-based fetch (N messages with timeout)
+// Pull-based fetch: waits for all 10, or until ctx ends
 msgs, _ := sub.Fetch(ctx, 10)
+
+// Batch: waits for one, and takes what is behind it, up to len(batch)
+batch := make([]*arbitro.Msg, 100)
+n, err := sub.RecvBatch(ctx, batch)
 ```
+
+`Messages()` stays open while the client reconnects. It is closed when the
+subscription is over: you closed it, its consumer was deleted, or the client is
+done for good.
+
+A slow subscription does not stop the others, nor the replies to your calls. The
+client holds what you have not taken yet, up to 64 MiB for all subscriptions
+together (`WithMaxBufferedBytes`); past that it stops reading and the broker
+waits.
 
 ## Service (Request/Reply RPC)
 
@@ -181,12 +184,12 @@ svc, _ := client.Service("calculator").SetMaxInflight(1024).Build(ctx)
 defer svc.Close()
 
 // Register method handlers.
-// Return non-nil bytes — the framework replies (if a reply address is
-// present) and acks. Return an error — the framework nacks for redelivery.
-// Return nil bytes with no error — the framework acks without replying.
+// Return bytes — the framework replies (if a reply address is present) and
+// acks. Return no bytes and no error — it acks without replying. Return an
+// error, or panic — the request is handled again after 250 ms.
 // Each handler runs in its own goroutine; slow handlers do not block the
 // dispatcher.
-svc.Handle("add", func(req *arbitro.Request) ([]byte, error) {
+add := svc.Handle("add", func(req *arbitro.Request) ([]byte, error) {
     return []byte(fmt.Sprintf("sum=%d", compute(req.Data()))), nil
 })
 
@@ -204,11 +207,23 @@ svc.Send(ctx, "audit", "log", []byte("event-data"))
 // Cross-service RPC (Go advantage: blocks in goroutine, no callback hell)
 gateway, _ := client.Service("gateway").Build(ctx)
 resp, _ := gateway.Request(ctx, "calculator", "multiply", []byte("3*4"), 5*time.Second)
+
+add.Stop()      // this handler is not called again
+svc.Close()     // no more requests; those that wait for a reply get ErrClosed
+<-svc.Stopped() // the handlers that were running are finished
 ```
 
 Handlers answer by returning bytes. There is no `Reply()` to call: the
 framework publishes the return value to the requester and pairs it with
-exactly one ack or nack. Returning an error nacks for redelivery.
+exactly one ack or nack.
+
+- Start the same service in as many processes as you like: they share its
+  requests, and each gets the replies to its own. `SetMaxInflight` counts for
+  all of them together.
+- A handler for `card` also gets `card.charge`, unless `card.charge` has one of
+  its own.
+- A request can be handled twice, for example when its instance dies before it
+  is finished. Handlers have to stand that.
 
 ## Per-Subject Inflight Limits
 
@@ -237,6 +252,8 @@ stream, _ := client.CreateStream(ctx, "orders", arbitro.StreamConfig{
     MaxAge:            24 * time.Hour,
     Replicas:          3,
     Journal:           arbitro.JournalTolerant,
+    Retention:         arbitro.RetentionLimits, // RetentionWorkQueue: an ack deletes it
+    Discard:           arbitro.DiscardOld,      // DiscardNew: a full stream refuses
     IdempotencyWindow: 5 * time.Second,
 })
 
@@ -249,6 +266,12 @@ n, _ := client.PurgeStream(ctx, "orders")
 n, _ = client.DrainSubject(ctx, "orders", "orders.cancelled.>")
 ok, _ := client.DeleteMessage(ctx, "orders", 42)
 ```
+
+Creating a stream that is there keeps its messages and gives it the new limits;
+with another filter it is refused. Creating a consumer that is there with another
+configuration is refused. An
+"already exists" (`IsAlreadyExists`) is a refusal as well: the broker has no
+place for that name, and nothing was created.
 
 ## Consumer Management
 
@@ -293,27 +316,21 @@ wf, _ := client.Workflow("order-process").
     Step("charge", chargeFn).
     Compensate("charge", refundFn).
     SuspendStep("payment-auth", 30_000,
-        func(ctx StepContext) (StepOutcome, error) {
-            state, err := prepareAuth(ctx.Input)
+        func(step arbitro.StepContext) (arbitro.StepOutcome, error) {
+            state, err := prepareAuth(step.Input)
             if err != nil {
-                return StepOutcome{}, err
+                return arbitro.StepOutcome{}, err
             }
-            return OutcomeSuspend(state, 30_000), nil
+            return arbitro.OutcomeSuspend(state, 30_000), nil
         },
-        func(rctx ResumeContext) (StepResult, error) {
-            result, err := processAuthResult(rctx.State, rctx.Event)
-            if err != nil {
-                return StepResult{}, err
-            }
-            return StepResult{Context: result}, nil
+        func(resume arbitro.ResumeContext) (arbitro.StepResult, error) {
+            result, err := processAuthResult(resume.State, resume.Event)
+            return arbitro.StepResult{Context: result}, err
         },
     ).
-    OnTimeout(func(tctx TimeoutContext) (StepResult, error) {
-        cancelled, err := cancelAuth(tctx.State)
-        if err != nil {
-            return StepResult{}, err
-        }
-        return StepResult{Context: cancelled}, nil
+    OnTimeout(func(timeout arbitro.TimeoutContext) (arbitro.StepResult, error) {
+        cancelled, err := cancelAuth(timeout.State)
+        return arbitro.StepResult{Context: cancelled}, err
     }).
     Step("ship", shipFn).
     MaxRetries(3).
@@ -330,7 +347,7 @@ wf.TriggerWithID(ctx, "order-123", payload)
 // Resume a suspended instance
 wf.Resume(ctx, "order-123", authResultPayload)
 
-// Cancel a running or suspended instance
+// Cancel a suspended instance
 wf.Cancel(ctx, "order-123")
 
 // Source: external stream triggers (streamName + subject)
@@ -339,27 +356,36 @@ wf2, _ := client.Workflow("event-driven").
     Step("process", processFn).
     Start(ctx)
 
+// No more tasks; waits for the handlers that run, at most until ctx ends
 wf.Stop(ctx)
 ```
 
-## Delayed Publish
-
-```go
-err := client.PublishDelayed(ctx, "orders", "orders.reminder", payload, 5*time.Second)
-```
+- Start the same workflow in as many processes as you like. They share the
+  tasks, and take over from one that dies. `MaxInflight` counts for all of them
+  together, and several instances are handled at the same time.
+- A suspended instance and its timeout live in the broker: they outlive the
+  process, and any worker can resume them.
+- A handler that returns an error or panics is called again, `MaxRetries` times.
+  After that the task goes to the dead letters (`wf.DLQStreamID()`), and the
+  compensations of the steps before it run one at a time, the last step first. A
+  timeout without `OnTimeout` ends the same way.
+- A step can run twice when its worker dies before it is finished.
 
 ## Metrics
 
 ```go
 m := client.Metrics()
-// m.PublishesSent     uint64
+// m.PublishesSent    uint64
+// m.PublishErrors    uint64
 // m.DeliveriesRecv   uint64
+// m.BatchFramesRecv  uint64
 // m.AcksSent         uint64
 // m.NacksSent        uint64
 // m.Reconnects       uint64
 // m.PendingRequests  uint64
 // m.ActiveSubs       uint64
-// m.BatchFramesRecv  uint64
+// m.AckStoreErrors   uint64  the dedup store could not write
+// m.UnknownFrames    uint64  the broker is newer than this client
 ```
 
 ## Message Type
@@ -390,6 +416,32 @@ client, _ := arbitro.Connect(ctx, "127.0.0.1:9898",
 )
 ```
 
+- `WithTimeout` is how long one attempt to connect may take, and how long a call
+  waits for its reply when its `ctx` has no deadline (30s unless set).
+- `WithPrefix` goes in front of the subjects, the filters and the subject limits.
+  No filter is everything below the prefix. It does not touch the
+  `SubjectFilter` of a stream, nor the subject of `PublishFireAndForget`.
+
+### When the connection breaks
+
+The client connects again and opens its subscriptions and crons again. Acks,
+nacks and `PublishAsync` messages wait in the queue meanwhile and leave
+afterwards. A call that was waiting for its reply returns at once:
+
+```go
+err := client.Publish(ctx, "orders", "orders.created", payload, arbitro.WithMsgID("order-1"))
+switch {
+case errors.Is(err, arbitro.ErrDisconnected):
+    // The broker may have stored it or not. Call again; the message id and the
+    // stream's IdempotencyWindow keep it from being stored twice.
+case errors.Is(err, arbitro.ErrClosed):
+    // Over for good: Close was called, or the client gave up.
+}
+
+client.Close()    // sends what is queued, wakes everybody who waits
+<-client.Closed() // also closed when the client gives up by itself
+```
+
 ## Bounded Backpressure (Write Queue)
 
 Every connection has one outbound queue feeding the TCP socket. `WithWriteQueue`
@@ -407,8 +459,7 @@ if err != nil {
     // A deadline reached while the queue was still full surfaces here as
     // arbitro.ErrQueueFull ("arbitro: outgoing queue full") -- transient
     // backpressure, not a dead connection. Retry, shed the message, or
-    // slow the producer. A closed connection is a different, terminal
-    // error and must not be handled the same way.
+    // slow the producer.
     if errors.Is(err, arbitro.ErrQueueFull) {
         // back off and retry -- the message was NOT sent
     }
@@ -417,44 +468,15 @@ if err != nil {
 
 - `cap` (first argument) is the memory-vs-tolerance dial: a deeper queue rides
   out longer broker stalls at the cost of more frames held in RAM. Zero keeps
-  the default (4096).
-- `maxBlock` (second argument) bounds how long a blocking `Send` -- used by
-  `Publish`, request/reply, and the tail chunks of `PublishBatch` -- waits for
-  room when the caller's `context.Context` carries no deadline of its own; the
-  caller's own `ctx` deadline or cancellation always wins if it fires first.
-  Zero keeps the default (5s). A negative value restores the old
-  wait-forever behaviour, but it has to be asked for explicitly -- that is
-  how a stalled broker used to turn into a hung publisher.
-- `Connection.TrySend` never blocks at all: it returns `arbitro.ErrQueueFull`
-  immediately if there is no room, and deliberately takes no
-  `context.Context` -- it cannot wait, so there is nothing to cancel.
-  `PublishAsync`, `Stream.PublishAsync`, and `PublishBatchAsync` use it
-  internally, which is why they now return an `error` (see migration note
-  below).
-- `arbitro.ErrQueueFull` is the sentinel to put in `errors.Is`. The queue lives
-  in `internal/conn`, which nothing outside this module can import, so the
-  package re-exports the sentinel at the root -- same pattern as
-  `arbitro.ErrAckStoreLocked`. It is the one error on these paths that means
-  *retry*; everything else is terminal for the connection.
-
-### Migrating from before this change (breaking)
-
-`Client.PublishAsync`, `Stream.PublishAsync`, and `Client.PublishBatchAsync`
-now return `error`. They used to return nothing -- a failed enqueue was fed
-into a metric counter and discarded, so a caller had no way to learn a
-message never left. Fire-and-forget means not waiting for the **broker**; it
-was never a license to drop work silently. Update call sites that ignored the
-return value:
-
-```go
-// before
-client.PublishAsync("orders", "orders.created", payload)
-
-// after
-if err := client.PublishAsync("orders", "orders.created", payload); err != nil {
-    // queue full (transient, see above) -- retry, shed, or slow down
-}
-```
+  the default (4096). It counts publishes. Acks and nacks always have room.
+- `maxBlock` (second argument) bounds how long a `Publish`, a request or a
+  `PublishBatch` waits for room when the caller's `context.Context` carries no
+  deadline of its own; the caller's own `ctx` deadline or cancellation always
+  wins if it fires first. Zero keeps the default (5s). A negative value waits
+  forever, but it has to be asked for explicitly -- that is how a stalled broker
+  used to turn into a hung publisher.
+- `PublishAsync`, `PublishFireAndForget` and `PublishBatchAsync` never wait:
+  they return `arbitro.ErrQueueFull` at once if there is no room.
 
 ## Redelivery Dedup and Where It Is Stored
 
@@ -479,6 +501,10 @@ arbitro.WithAckPersistence("/var/lib/myapp/ackstore", time.Hour, true)
 // Or turn dedup off entirely (handlers must be idempotent):
 arbitro.WithoutAckDedup()
 ```
+
+The set stays small: the client forgets what the broker says it will not send
+again, on every connect and once a second while it is connected. The log is
+rewritten when it is over 8 MiB and has doubled since the last time.
 
 ### Default location
 
@@ -534,18 +560,22 @@ Replication is transparent to the client -- `Replicas` is set at `CreateStream` 
 go test ./...
 ```
 
-Everything is unit-only and needs no infrastructure, with one exception:
-`replay_backlog_test.go` is the first integration test in this repo -- the Go
-twin of the Rust replay bench and of the TypeScript/C replay tests. It fills
-several streams as fast as the client will take the work, then reads
-everything back, to catch a published tail the client accepted but never
-sent. It skips automatically when no broker answers at `127.0.0.1:9898`, so
-`go test ./...` stays runnable with no setup. Point it at a broker running
-elsewhere with `ARBITRO_ADDR`:
+This needs no broker: what the broker has to do wrong is done by a small fake
+one inside the tests. The few tests of the root package that want a real one skip
+themselves when none answers.
+
+The integration tests are behind a build tag:
 
 ```bash
-ARBITRO_ADDR=127.0.0.1:9898 go test ./...
+ARBITRO_ADDR=127.0.0.1:9898 \
+ARBITRO_SERVER_BIN=/path/to/arbitro-server \
+go test -tags integration ./tests/ .
 ```
+
+- `ARBITRO_ADDR` is the broker to use, `127.0.0.1:9898` unless set.
+- `ARBITRO_SERVER_BIN` is for the tests that kill and restart a broker. They
+  start their own, on the port after the one of `ARBITRO_ADDR`. Without it they
+  use the release build of `../arbitro`, and are skipped when there is none.
 
 ## License
 

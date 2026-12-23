@@ -61,7 +61,7 @@ func (s *Stream) PublishAsync(subject string, payload []byte, opts ...PublishOpt
 	return s.client.publishNow(streamID, subj, msgIDOf(opts), payload)
 }
 
-// PublishBatch atomically publishes multiple messages.
+// PublishBatch is Client.PublishBatch for this stream.
 func (s *Stream) PublishBatch(ctx context.Context, entries []BatchEntry) (uint64, error) {
 	return s.client.PublishBatch(ctx, s.name, entries)
 }
