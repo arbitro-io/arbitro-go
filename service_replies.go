@@ -18,11 +18,7 @@ type serviceReplies struct {
 	waiting map[uint64]chan []byte // nil: the service was closed
 }
 
-// serviceClosed is ErrClosed for one that is not the whole client.
-type serviceClosed struct{}
-
-func (serviceClosed) Error() string        { return "arbitro: service closed" }
-func (serviceClosed) Is(target error) bool { return target == ErrClosed }
+const errServiceClosed = closedError("service")
 
 // expect has a place for one reply. The channel is closed when none will come.
 // forget has to follow.
@@ -30,7 +26,7 @@ func (r *serviceReplies) expect() (number uint64, reply <-chan []byte, err error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.waiting == nil {
-		return 0, nil, serviceClosed{}
+		return 0, nil, errServiceClosed
 	}
 	r.last++
 	place := make(chan []byte, 1)

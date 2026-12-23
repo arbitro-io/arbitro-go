@@ -75,7 +75,7 @@ func (s *Service) Request(ctx context.Context, target, method string, payload []
 	select {
 	case data, ok := <-reply:
 		if !ok {
-			return nil, serviceClosed{}
+			return nil, errServiceClosed
 		}
 		return data, nil
 	case <-ctx.Done():

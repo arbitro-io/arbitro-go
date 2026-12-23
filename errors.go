@@ -29,6 +29,12 @@ var ErrQueueFull = conn.ErrQueueFull
 // connection was lost and will not come back. See Client.Closed.
 var ErrClosed = conn.ErrClosed
 
+// closedError is ErrClosed for a part of the client that was closed by itself.
+type closedError string
+
+func (e closedError) Error() string      { return "arbitro: " + string(e) + " closed" }
+func (closedError) Is(target error) bool { return target == ErrClosed }
+
 // ErrDisconnected reports that the connection broke while a request was in
 // flight. The broker may have executed it or not. The client is reconnecting,
 // so the call can be made again.

@@ -2,6 +2,7 @@ package arbitro
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -102,6 +103,33 @@ func TestAHandlerMayPublishAndWait(t *testing.T) {
 	})
 }
 
+func TestABatchIsWhatIsThere(t *testing.T) {
+	c, s := newFakeBroker(t).connect()
+	sub, into := mustSubscribe(t, c, "w"), make([]*Msg, 3)
+	takes := func(want int, wrong error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if n, err := sub.RecvBatch(ctx, into); n != want || !errors.Is(err, wrong) {
+			t.Fatalf("took %d %v, want %d %v", n, err, want, wrong)
+		}
+	}
+	takes(0, context.DeadlineExceeded)
+	for seq := range uint64(5) {
+		s.deliver(sub, seq+1, nil)
+	}
+	for late := time.Now().Add(patience); len(sub.ch) < 5 && time.Now().Before(late); {
+		time.Sleep(time.Millisecond)
+	}
+	takes(3, nil)
+	if into[0].Seq() != 1 || into[2].Seq() != 3 {
+		t.Errorf("not in order: %d and %d", into[0].Seq(), into[2].Seq())
+	}
+	takes(2, nil)
+	sub.Close()
+	takes(0, ErrClosed)
+}
+
 // Nobody takes the messages and nobody waits for a reply: the rest has to
 // stay with the broker.
 func TestTheReaderStopsWhenNobodyTakesTheMessages(t *testing.T) {
@@ -111,8 +139,8 @@ func TestTheReaderStopsWhenNobodyTakesTheMessages(t *testing.T) {
 		s.deliver(sub, seq, nil)
 	}
 	payload := make([]byte, 64<<10)
-	_ = s.conn.SetWriteDeadline(time.Now().Add(time.Second))
 	for i := 0; i < 1024; i++ {
+		_ = s.conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 		if s.deliver(sub, uint64(subChanCap+1+i), payload) != nil {
 			return
 		}

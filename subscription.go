@@ -80,6 +80,37 @@ func (s *Subscription) Messages() <-chan *Msg {
 	return s.ch
 }
 
+// RecvBatch takes the messages that are here, up to len(into), and waits only
+// when there is none: a consumer that keeps up sees batches of one, and one that
+// falls behind sees them grow. It returns how many it took, and ErrClosed when
+// the subscription is over and the last one was taken.
+func (s *Subscription) RecvBatch(ctx context.Context, into []*Msg) (n int, err error) {
+	if len(into) == 0 {
+		return 0, nil
+	}
+	select {
+	case m, ok := <-s.ch:
+		if !ok {
+			return 0, closedError("subscription")
+		}
+		into[0] = m
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	for n = 1; n < len(into); n++ {
+		select {
+		case m, ok := <-s.ch:
+			if !ok {
+				return n, nil
+			}
+			into[n] = m
+		default:
+			return n, nil
+		}
+	}
+	return n, nil
+}
+
 // Fetch pulls up to count messages with a timeout. Returns partial results on timeout.
 func (s *Subscription) Fetch(ctx context.Context, count int) ([]*Msg, error) {
 	msgs := make([]*Msg, 0, count)
