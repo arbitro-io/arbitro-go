@@ -3,138 +3,92 @@
 package tests
 
 import (
-	"context"
-	"sync/atomic"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/arbitro-io/arbitro-go"
 )
 
-func TestCronCreateAndStop(t *testing.T) {
-	client := connectT(t)
-	ctx := context.Background()
-	name := uniqueName("cron-basic")
+// These wait for the clock, so they do it together.
 
-	var fires atomic.Int32
+func everySecond(t *testing.T, c *arbitro.Client, name string, handler arbitro.CronHandler) *arbitro.CronHandle {
+	t.Helper()
+	cron, err := c.Cron(name).Every("* * * * * *").Run(ctx, handler)
+	check(t, err)
+	t.Cleanup(func() { cron.Stop(ctx) })
+	return cron
+}
 
-	handle, err := client.Cron(name).
-		Every("* * * * * *"). // every second (extended cron)
-		Timezone("UTC").
-		Timeout(5 * time.Second).
-		Overlap(false).
-		Run(ctx, func(fire arbitro.CronFire) error {
-			fires.Add(1)
-			return nil
-		})
-	if err != nil {
-		t.Fatalf("cron run: %v", err)
-	}
-
-	// Wait for at least one fire (max 3s)
-	deadline := time.After(3 * time.Second)
-	for fires.Load() == 0 {
-		select {
-		case <-deadline:
-			t.Log("no cron fire received within 3s (broker may tick slower)")
-			goto stop
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	t.Logf("received %d cron fires", fires.Load())
-
-stop:
-	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	err = handle.Stop(stopCtx)
-	if err != nil {
-		t.Fatalf("stop: %v", err)
+func counts(fires *calls) arbitro.CronHandler {
+	return func(fire arbitro.CronFire) error {
+		fires.add(strconv.FormatUint(fire.Index, 10))
+		return nil
 	}
 }
 
+func TestCronCreateAndStop(t *testing.T) {
+	t.Parallel()
+	fires := newCalls()
+	cron := everySecond(t, connectT(t), uniqueName("basic"), counts(fires))
+	fires.reach(t, 1)
+	check(t, cron.Stop(ctx))
+	n := len(fires.list())
+	time.Sleep(1200 * time.Millisecond)
+	if all := fires.list(); len(all) != n {
+		t.Errorf("%q: it goes on after Stop", all)
+	}
+}
+
+// Each fire goes to one of the workers, and to the others when that one dies.
 func TestCronFailover(t *testing.T) {
-	// Two clients register same cron name — only one should receive fires
-	client1 := connectT(t)
-	client2 := connectT(t)
-	ctx := context.Background()
-	name := uniqueName("cron-failover")
-
-	var fires1, fires2 atomic.Int32
-
-	h1, err := client1.Cron(name).
-		Every("* * * * * *").
-		Timezone("UTC").
-		Run(ctx, func(fire arbitro.CronFire) error {
-			fires1.Add(1)
-			return nil
-		})
-	if err != nil {
-		t.Fatalf("cron1: %v", err)
-	}
-
-	h2, err := client2.Cron(name).
-		Every("* * * * * *").
-		Timezone("UTC").
-		Run(ctx, func(fire arbitro.CronFire) error {
-			fires2.Add(1)
-			return nil
-		})
-	if err != nil {
-		// May get already-exists if broker enforces uniqueness per-name
-		t.Logf("cron2 (may be expected to fail): %v", err)
-	}
-
-	time.Sleep(2 * time.Second)
-
-	total := fires1.Load() + fires2.Load()
-	t.Logf("fires: client1=%d client2=%d total=%d", fires1.Load(), fires2.Load(), total)
-
-	// Only one should be receiving (broker assigns to one connection)
-	if fires1.Load() > 0 && fires2.Load() > 0 {
-		t.Log("both clients received fires — broker may allow duplicate registrations")
-	}
-
-	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	h1.Stop(stopCtx)
-	if h2 != nil {
-		h2.Stop(stopCtx)
+	t.Parallel()
+	name, fires := uniqueName("shared"), newCalls()
+	first, second := connectT(t), connectT(t)
+	everySecond(t, first, name, counts(fires))
+	everySecond(t, second, name, counts(fires))
+	fires.want(t, "1", "2")
+	first.Close()
+	n := len(fires.list())
+	all := fires.reach(t, n+1)
+	if slices.Sort(all); len(slices.Compact(all)) != n+1 {
+		t.Errorf("%q: a fire went to both", all)
 	}
 }
 
 func TestCronOverlapGuard(t *testing.T) {
-	client := connectT(t)
-	ctx := context.Background()
-	name := uniqueName("cron-overlap")
-
-	var concurrent atomic.Int32
-	var maxConcurrent atomic.Int32
-
-	handle, err := client.Cron(name).
-		Every("* * * * * *").
-		Timezone("UTC").
-		Timeout(5 * time.Second).
-		Overlap(false).
-		Run(ctx, func(fire arbitro.CronFire) error {
-			c := concurrent.Add(1)
-			if c > maxConcurrent.Load() {
-				maxConcurrent.Store(c)
-			}
-			time.Sleep(1500 * time.Millisecond) // slower than fire rate
-			concurrent.Add(-1)
-			return nil
-		})
-	if err != nil {
-		t.Fatalf("cron: %v", err)
+	t.Parallel()
+	steps := newCalls()
+	everySecond(t, connectT(t), uniqueName("alone"), func(arbitro.CronFire) error {
+		steps.add("start")
+		time.Sleep(1200 * time.Millisecond) // the next fire is due meanwhile
+		steps.add("end")
+		return nil
+	})
+	if all := steps.reach(t, 3)[:3]; !slices.Equal(all, []string{"start", "end", "start"}) {
+		t.Errorf("two handlers at once: %q", all)
 	}
+}
 
-	time.Sleep(3 * time.Second)
-
-	if maxConcurrent.Load() > 1 {
-		t.Errorf("overlap detected: max concurrent = %d (expected 1 with overlap=false)", maxConcurrent.Load())
+// The broker allows 1000 crons to a connection.
+func TestACronThatWasStoppedDoesNotCount(t *testing.T) {
+	c, name := connectT(t), uniqueName("again")
+	for i := range 1001 {
+		cron, err := c.Cron(name+strconv.Itoa(i)).Every("0 0 1 1 *").Run(ctx, counts(newCalls()))
+		if err != nil {
+			t.Fatalf("cron %d: %v", i, err)
+		}
+		check(t, cron.Stop(ctx))
 	}
+}
 
-	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	handle.Stop(stopCtx)
+func TestACronNameHasALimit(t *testing.T) {
+	c := connectT(t)
+	for _, long := range []int{300, 70_000} {
+		if _, err := c.Cron(strings.Repeat("c", long)).Every("0 0 1 1 *").Run(ctx, counts(newCalls())); err == nil {
+			t.Errorf("a name of %d bytes was accepted", long)
+		}
+	}
 }
