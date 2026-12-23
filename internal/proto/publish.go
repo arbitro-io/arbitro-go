@@ -101,10 +101,11 @@ type BatchEntry struct {
 }
 
 // EncodePublishDelayed builds a PublishDelayed frame.
-// Body layout: stream_id(4) + subject_len(2) + _pad(2) + delay_ms(8) + subject + payload
-func EncodePublishDelayed(seq uint64, streamID uint32, subject, payload []byte, delayMs uint64, flags byte) []byte {
+// Body layout: stream_id(4) + subject_len(2) + msg_id_len(2) + delay_ms(8) +
+// subject + msg_id + payload
+func EncodePublishDelayed(seq uint64, streamID uint32, subject, msgID, payload []byte, delayMs uint64, flags byte) []byte {
 	subjLen := len(subject)
-	bodyLen := 16 + subjLen + len(payload)
+	bodyLen := 16 + subjLen + len(msgID) + len(payload)
 
 	frame := make([]byte, HeaderSize+bodyLen)
 	EncodeHeader(frame, Header{
@@ -118,10 +119,11 @@ func EncodePublishDelayed(seq uint64, streamID uint32, subject, payload []byte, 
 	body := frame[HeaderSize:]
 	binary.LittleEndian.PutUint32(body[0:4], streamID)
 	binary.LittleEndian.PutUint16(body[4:6], uint16(subjLen))
-	binary.LittleEndian.PutUint16(body[6:8], 0) // msg_id_len reserved
+	binary.LittleEndian.PutUint16(body[6:8], uint16(len(msgID)))
 	binary.LittleEndian.PutUint64(body[8:16], delayMs)
 	copy(body[16:], subject)
-	copy(body[16+subjLen:], payload)
+	copy(body[16+subjLen:], msgID)
+	copy(body[16+subjLen+len(msgID):], payload)
 
 	return frame
 }

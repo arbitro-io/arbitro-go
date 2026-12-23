@@ -35,7 +35,7 @@ func TestAckStorePersistentDedup(t *testing.T) {
 		SubjectFilter: stream + ".>",
 		MaxMsgs:       100000,
 		Journal:       arbitro.JournalTolerant,
-	}); err != nil && !arbitro.IsAlreadyExists(err) {
+	}); err != nil {
 		t.Fatalf("create stream: %v", err)
 	}
 

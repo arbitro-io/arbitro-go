@@ -610,7 +610,7 @@ func benchStream(b *testing.B, client *arbitro.Client) string {
 		MaxMsgs:       1_000_000,
 		Journal:       arbitro.JournalMemory, // fastest for benchmarks
 	})
-	if err != nil && !arbitro.IsAlreadyExists(err) {
+	if err != nil {
 		b.Fatalf("create bench stream: %v", err)
 	}
 	b.Cleanup(func() { client.DeleteStream(ctx, name) })

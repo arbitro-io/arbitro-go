@@ -40,7 +40,7 @@ var ErrDisconnected = conn.ErrDisconnected
 // src/error.rs) byte for byte — they are compared against the code the
 // broker puts on the wire, so a stale value silently turns every predicate
 // below into `false`. The high byte is the family: 0x00 protocol, 0x01 auth,
-// 0x02 stream, 0x03 consumer, 0x05 system.
+// 0x02 stream, 0x03 consumer, 0x05 system, 0x06 cron.
 const (
 	// 0x00xx — protocol (the frame itself arrived malformed)
 	ErrCodeUnknownAction     uint16 = 0x0001
@@ -51,6 +51,8 @@ const (
 	// 0x01xx — auth
 	ErrCodeAuthRequired uint16 = 0x0101
 	ErrCodeAuthFailed   uint16 = 0x0102
+	// The user is known, but may not do this. The connection stays open.
+	ErrCodePermissionDenied uint16 = 0x0103
 
 	// 0x02xx — stream
 	ErrCodeStreamNotFound      uint16 = 0x0201
@@ -89,6 +91,11 @@ const (
 	// build — distinct from "I don't know this code" (ErrCodeUnknownAction).
 	ErrCodeUnimplemented uint16 = 0x0503
 
+	// 0x06xx — cron
+	// The cron's expression or time zone cannot be read, or names a time that
+	// never comes. Nothing was created.
+	ErrCodeInvalidSchedule uint16 = 0x0601
+
 	// Client-side only — never seen on the wire. Kept outside every broker
 	// family so they can never collide with a future server code.
 	ErrCodeTimeout       uint16 = 0xFF01 // request deadline elapsed locally
@@ -103,6 +110,8 @@ var codeMessages = map[uint16]string{
 	ErrCodeInvalidEntryCount:     "invalid entry count",
 	ErrCodeAuthRequired:          "authentication required",
 	ErrCodeAuthFailed:            "authentication failed",
+	ErrCodePermissionDenied:      "permission denied",
+	ErrCodeInvalidSchedule:       "cron schedule or time zone unusable",
 	ErrCodeStreamNotFound:        "stream not found",
 	ErrCodeStreamAlreadyExists:   "stream already exists",
 	ErrCodeStreamFull:            "stream is full (max messages or bytes reached)",
@@ -172,7 +181,11 @@ func IsNotFound(err error) bool {
 	return ok && (c == ErrCodeStreamNotFound || c == ErrCodeConsumerNotFound)
 }
 
-// IsAlreadyExists returns true if the entity already exists.
+// IsAlreadyExists returns true if the broker has no place for the entity:
+// another stream name has the same hash, or no consumer id is left.
+//
+// It does NOT say that the entity is there and can be used. Creating what is
+// there is accepted without an error, so do not swallow this one.
 func IsAlreadyExists(err error) bool {
 	c, ok := code(err)
 	return ok && (c == ErrCodeStreamAlreadyExists || c == ErrCodeConsumerAlreadyExists)

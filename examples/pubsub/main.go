@@ -34,7 +34,7 @@ func main() {
 		Journal:           arbitro.JournalTolerant,
 		IdempotencyWindow: 5 * time.Second,
 	})
-	if err != nil && !arbitro.IsAlreadyExists(err) {
+	if err != nil {
 		log.Fatal(err)
 	}
 

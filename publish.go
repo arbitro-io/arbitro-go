@@ -29,10 +29,14 @@ func (c *Client) PublishWait(ctx context.Context, stream, subject string, payloa
 	return c.Publish(ctx, stream, subject, payload, opts...)
 }
 
-// PublishDelayed publishes a message that the broker delivers after the specified delay.
-func (c *Client) PublishDelayed(ctx context.Context, stream, subject string, payload []byte, delay time.Duration) error {
-	return c.publishWait(ctx, stream, subject, nil, len(payload), func(seq uint64, streamID uint32, subject []byte) []byte {
-		return proto.EncodePublishDelayed(seq, streamID, subject, payload, uint64(delay.Milliseconds()), proto.FlagAckReq)
+// PublishDelayed publishes a message that the broker delivers after the
+// specified delay, seven days at most.
+//
+// A message id (WithMsgID) counts as seen from now, not from when it is due.
+func (c *Client) PublishDelayed(ctx context.Context, stream, subject string, payload []byte, delay time.Duration, opts ...PublishOption) error {
+	msgID := msgIDOf(opts)
+	return c.publishWait(ctx, stream, subject, msgID, len(payload), func(seq uint64, streamID uint32, subject []byte) []byte {
+		return proto.EncodePublishDelayed(seq, streamID, subject, msgID, payload, uint64(delay.Milliseconds()), proto.FlagAckReq)
 	})
 }
 

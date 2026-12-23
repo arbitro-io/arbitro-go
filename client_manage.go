@@ -6,7 +6,8 @@ import (
 	"github.com/arbitro-io/arbitro-go/internal/proto"
 )
 
-// CreateStream creates a new stream on the broker.
+// CreateStream creates a stream on the broker. One that is there keeps its
+// messages and gets the limits of cfg; any refusal is an error.
 func (c *Client) CreateStream(ctx context.Context, name string, cfg StreamConfig) (*Stream, error) {
 	id, err := c.ask(ctx, "create stream", func(seq uint64) ([]byte, error) {
 		return proto.EncodeCreateStream(
@@ -23,16 +24,10 @@ func (c *Client) CreateStream(ctx context.Context, name string, cfg StreamConfig
 	return c.Stream(name), nil
 }
 
-// UpsertStream creates or re-uses an existing stream with equivalent config.
+// UpsertStream is CreateStream under the name the other clients have for it.
+// StreamExists says beforehand whether it will be a new one.
 func (c *Client) UpsertStream(ctx context.Context, name string, cfg StreamConfig) (*Stream, error) {
-	s, err := c.CreateStream(ctx, name, cfg)
-	if err != nil && IsAlreadyExists(err) {
-		if _, err := c.resolveStreamID(ctx, name); err != nil {
-			return nil, err
-		}
-		return c.Stream(name), nil
-	}
-	return s, err
+	return c.CreateStream(ctx, name, cfg)
 }
 
 // DeleteStream removes a stream from the broker.

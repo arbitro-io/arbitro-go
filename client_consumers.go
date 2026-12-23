@@ -6,15 +6,15 @@ import (
 	"github.com/arbitro-io/arbitro-go/internal/proto"
 )
 
-// CreateConsumer creates a consumer on the broker. Returns the consumer ID.
+// CreateConsumer creates a consumer on the broker. Returns the consumer ID, also
+// of one that is there with this very configuration. With another one it stays
+// as it is, and the answer is ErrCodeInvalidConsumerConfig.
 func (c *Client) CreateConsumer(ctx context.Context, stream string, cfg ConsumerConfig) (uint32, error) {
 	return c.ensureConsumer(ctx, stream, cfg)
 }
 
-// UpsertConsumer is the create-or-return-existing variant of CreateConsumer,
-// mirroring arbitro-client-tokio's Client::upsert_consumer (client.rs:783) and
-// the local UpsertStream idiom. ConsumerAlreadyExists is the idempotent path:
-// the existing consumer's ID is resolved and returned.
+// UpsertConsumer is CreateConsumer under the name the other clients have for
+// it. ConsumerExists says beforehand whether it will be a new one.
 func (c *Client) UpsertConsumer(ctx context.Context, stream string, cfg ConsumerConfig) (uint32, error) {
 	return c.ensureConsumer(ctx, stream, cfg)
 }

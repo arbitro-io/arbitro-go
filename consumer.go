@@ -87,9 +87,6 @@ func (c *Client) ensureConsumer(ctx context.Context, stream string, cfg Consumer
 		)
 	})
 	c.forgetIfGone(stream, err)
-	if IsAlreadyExists(err) {
-		return c.resolveConsumerID(ctx, streamID, name)
-	}
 	return uint32(id), err
 }
 

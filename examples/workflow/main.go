@@ -29,7 +29,7 @@ func main() {
 		MaxMsgs:       100_000,
 		Journal:       arbitro.JournalTolerant,
 	})
-	if err != nil && !arbitro.IsAlreadyExists(err) {
+	if err != nil {
 		log.Fatal(err)
 	}
 
