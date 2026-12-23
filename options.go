@@ -142,7 +142,7 @@ func WithAckPersistence(dir string, ttl time.Duration, fsync bool) Option {
 			Dir:            dir,
 			TTL:            ttl,
 			Fsync:          fsync,
-			CompactAtBytes: 64 * 1024 * 1024, // auto-compact past 64 MiB
+			CompactAtBytes: ackstore.DefaultCompactAtBytes,
 		})
 		if err != nil {
 			// Surface the failure at Connect time via a sentinel; the client

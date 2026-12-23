@@ -136,12 +136,7 @@ func (s *memSlot) CheckRecord(seq uint64) (bool, error) {
 		s.fifo = s.fifo[1:]
 		delete(s.set, old)
 	}
-	if cur := s.maxSeq.Load(); seq > cur {
-		s.maxSeq.Store(seq)
-	}
-	if len(s.fifo) > 0 {
-		s.minSeq.Store(s.fifo[0])
-	}
+	widenBounds(&s.minSeq, &s.maxSeq, seq)
 	s.mem.mRecorded.Add(1)
 	return true, nil
 }

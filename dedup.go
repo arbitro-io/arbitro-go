@@ -10,19 +10,38 @@ import (
 // What ties the dedup store to the connection: it is saved every so often, and
 // the broker's cursor says what it can forget.
 
-// storeSyncEvery: a crash loses at most what was acked in this time.
-const storeSyncEvery = 100 * time.Millisecond
+const (
+	// storeSyncEvery: a crash loses at most what was acked in this time.
+	storeSyncEvery = 100 * time.Millisecond
+	// cursorAskEvery: while the store remembers anything, the broker is asked
+	// this often what it can forget.
+	cursorAskEvery = time.Second
+)
 
 func (c *Client) keepStore() {
 	sync := time.NewTicker(storeSyncEvery)
 	defer sync.Stop()
+	ask := time.NewTicker(cursorAskEvery)
+	defer ask.Stop()
 	for {
 		select {
 		case <-c.storeStop:
 			return
 		case <-sync.C:
 			c.storeFailed("sync", c.ackStore.Sync())
+		case <-ask.C:
+			c.askWhatToForget()
 		}
+	}
+}
+
+func (c *Client) askWhatToForget() {
+	// A new session asks by itself, and until then these would pile up.
+	if !c.conn.Up() || c.ackStore.Metrics().LiveEntries == 0 {
+		return
+	}
+	for _, consumerID := range c.subs.dedupConsumers() {
+		c.askForCursor(consumerID)
 	}
 }
 

@@ -22,8 +22,8 @@ import (
 // slot.mu while holding writer.mu would deadlock). The compacted file is
 // written to a temp path, fsync'd, and atomically renamed over the original.
 //
-// After Compact the on-disk representation is `magic + {Register, Snapshot}`
-// per non-empty slot; a subsequent Restore rebuilds identical state. In-memory
+// After Compact the on-disk representation is `magic`, a Register per slot and
+// a Snapshot per non-empty one; a subsequent Restore rebuilds identical state. In-memory
 // state (byName/byID/nextID) is untouched.
 func (w *WAL) Compact() error {
 	w.writer.mu.Lock()
@@ -83,7 +83,7 @@ func (w *WAL) Compact() error {
 	if err := w.reopenLocked(oldPath); err != nil {
 		return err
 	}
-	w.writer.size = newSize
+	w.writer.size, w.writer.compacted = newSize, newSize
 	w.recsSinceSnap.Store(0)
 	return nil
 }
@@ -192,9 +192,13 @@ func scanLiveState(f *os.File, ttlCutoff int64) (map[uint32]*rebuildSlot, map[ui
 	return slots, names, nil
 }
 
-// writeCompacted writes magic + {Register, Snapshot} per non-empty slot to f.
-// Returns the total bytes written. Slots are emitted in slotID order for
-// deterministic output.
+// writeCompacted writes magic, a Register per slot and a Snapshot per non-empty
+// one to f. Returns the total bytes written. Slots are emitted in slotID order
+// for deterministic output.
+//
+// An empty slot keeps its Register: it goes on recording, and without a name
+// those records are orphans at the next replay, or land in the slot of whoever
+// gets the id.
 func writeCompacted(f *os.File, slots map[uint32]*rebuildSlot, names map[uint32][2]string, nowMs uint64) (int64, error) {
 	bw := bufio.NewWriterSize(f, 64*1024)
 	if _, err := bw.Write(fileMagic[:]); err != nil {
@@ -202,18 +206,14 @@ func writeCompacted(f *os.File, slots map[uint32]*rebuildSlot, names map[uint32]
 	}
 	size := int64(len(fileMagic))
 
-	ids := make([]uint32, 0, len(slots))
-	for id := range slots {
+	ids := make([]uint32, 0, len(names))
+	for id := range names {
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 
 	for _, id := range ids {
-		rs := slots[id]
-		if len(rs.live) == 0 {
-			continue // drop empty slots entirely
-		}
-		nm := names[id]
+		rs, nm := slots[id], names[id]
 		// Register.
 		regBuf := make([]byte, registerFrameSize(len(nm[0]), len(nm[1])))
 		n := encodeRegister(regBuf, id, nowMs, []byte(nm[0]), []byte(nm[1]))
@@ -221,6 +221,9 @@ func writeCompacted(f *os.File, slots map[uint32]*rebuildSlot, names map[uint32]
 			return 0, err
 		}
 		size += int64(n)
+		if len(rs.live) == 0 {
+			continue
+		}
 		// Snapshot (sorted seqs).
 		seqs := make([]uint64, 0, len(rs.live))
 		for seq := range rs.live {

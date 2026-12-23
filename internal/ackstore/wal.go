@@ -30,12 +30,13 @@ type WAL struct {
 	// for Sync/Close. Lock order: slotState.mu → writer.mu, and
 	// symbol-table.mu → writer.mu. Never the reverse.
 	writer struct {
-		mu       sync.Mutex
-		f        *os.File
-		bw       *bufio.Writer
-		size     int64
-		scratch  []byte // reusable encode buffer (guarded by writer.mu)
-		closed   bool
+		mu        sync.Mutex
+		f         *os.File
+		bw        *bufio.Writer
+		size      int64
+		compacted int64  // what the last compaction left: that much is live
+		scratch   []byte // reusable encode buffer (guarded by writer.mu)
+		closed    bool
 	}
 
 	// Symbol table + slot registry.
@@ -109,7 +110,7 @@ type Config struct {
 	BufferSize     int           // bufio writer size; default 64 KiB
 	MaxCap         int           // live seqs per slot before FIFO eviction; default 1_000_000
 	SnapshotEveryN int           // records between auto-snapshots; 0 disables
-	CompactAtBytes int64         // file size that triggers auto-compaction on Sync; 0 disables
+	CompactAtBytes int64         // file size that triggers auto-compaction on Sync; 0 disables (see DefaultCompactAtBytes)
 	nowFn          func() int64  // injectable clock (unix ms) for tests
 }
 
@@ -136,6 +137,10 @@ var (
 )
 
 const maxNameLen = 65535
+
+// DefaultCompactAtBytes is what the client opens a WAL with. Acks wait while
+// the log is rewritten, so it is small.
+const DefaultCompactAtBytes = 8 << 20
 
 // OpenWAL opens (creating if needed) a WAL at cfg.Dir — or, when that is empty,
 // at the platform default directory — and replays it.
@@ -381,7 +386,7 @@ func (st *slotState) CheckRecord(seq uint64) (bool, error) {
 		st.oldestTs = now
 	}
 	st.evictLocked()
-	st.refreshBoundsLocked(seq)
+	widenBounds(&st.minSeq, &st.maxSeq, seq)
 
 	// Persist Record (append while holding slot.mu → disk order == memory order).
 	if err := st.wal.appendSeqOp(opRecord, st.slotID, uint64(now), seq); err != nil {
@@ -416,6 +421,7 @@ func (st *slotState) Confirm(seq uint64) error {
 // (compact vs one Confirm per seq). Returns the number dropped.
 func (st *slotState) ConfirmUpTo(cursor uint64) (int, error) {
 	st.mu.Lock()
+	defer st.mu.Unlock()
 	removed := 0
 	for seq := range st.set {
 		if seq <= cursor {
@@ -423,19 +429,17 @@ func (st *slotState) ConfirmUpTo(cursor uint64) (int, error) {
 			removed++
 		}
 	}
-	if removed > 0 {
-		st.recomputeOldestLocked()
-		st.compactFifoLocked()
+	// Most answers of the broker bring nothing new: they must not grow the log.
+	if removed == 0 {
+		return 0, nil
 	}
+	st.recomputeOldestLocked()
+	st.compactFifoLocked()
 	now := st.wal.cfg.nowFn()
-	err := st.wal.appendSeqOp(opConfirmUpTo, st.slotID, uint64(now), cursor)
-	st.mu.Unlock()
-	if err != nil {
+	if err := st.wal.appendSeqOp(opConfirmUpTo, st.slotID, uint64(now), cursor); err != nil {
 		return removed, err
 	}
-	if removed > 0 {
-		st.wal.mConfirmed.Add(uint64(removed))
-	}
+	st.wal.mConfirmed.Add(uint64(removed))
 	return removed, nil
 }
 
@@ -451,15 +455,15 @@ func (st *slotState) evictLocked() {
 	}
 }
 
-// refreshBoundsLocked updates min/max after inserting seq. Bounds are
-// conservative optimizations (see store.go); correctness never depends on
-// them. Assumes st.mu held.
-func (st *slotState) refreshBoundsLocked(inserted uint64) {
-	if cur := st.maxSeq.Load(); inserted > cur {
-		st.maxSeq.Store(inserted)
+// widenBounds updates min/max after inserting seq; the caller holds the lock of
+// the slot. Fresh trusts them without looking at the set, so min is the lowest
+// live seq and not the first one recorded: handlers ack in any order.
+func widenBounds(minSeq, maxSeq *atomic.Uint64, seq uint64) {
+	if seq > maxSeq.Load() {
+		maxSeq.Store(seq)
 	}
-	if len(st.fifo) > 0 {
-		st.minSeq.Store(st.fifo[0])
+	if low := minSeq.Load(); low == 0 || seq < low {
+		minSeq.Store(seq)
 	}
 }
 
@@ -602,12 +606,14 @@ func (w *WAL) Sync() error {
 
 	// Auto-compaction when the file grows past the threshold — reclaims the
 	// space held by tombstones (a WAL never deletes records in place). Checked
-	// before the snapshot so compaction supersedes it when both would fire.
+	// before the snapshot so compaction supersedes it when both would fire. A
+	// log that is live beyond the threshold has to double first, or every Sync
+	// would rewrite all of it for nothing.
 	if cb := w.cfg.CompactAtBytes; cb > 0 {
 		w.writer.mu.Lock()
-		size := w.writer.size
+		due := w.writer.size >= max(cb, 2*w.writer.compacted)
 		w.writer.mu.Unlock()
-		if size >= cb {
+		if due {
 			return w.Compact()
 		}
 	}

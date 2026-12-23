@@ -4,8 +4,6 @@ package tests
 
 import (
 	"context"
-	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,161 +11,117 @@ import (
 	"github.com/arbitro-io/arbitro-go/internal/ackstore"
 )
 
-// TestAckStoreConnectPurge verifies the on-connect ackstore purge: WAL
-// entries recorded by a session that died before broker confirmation (its
-// AckBatchResp never arrived — normal acks are fire-and-forget, so an idle
-// consumer never confirms anything) are purged against the server's consumer
-// cursor when a new session subscribes. Entries at or below the cursor are
-// dropped; entries above it (acks the server never saw) are untouched.
-func TestAckStoreConnectPurge(t *testing.T) {
-	ctx := context.Background()
-	stream := uniqueName("ackstore-purge")
-	walDir := filepath.Join(t.TempDir(), "wal")
+// What the ackstore forgets: every seq up to the broker's cursor, and nothing
+// above it. The broker never delivers those again. Twin of the Rust client's
+// tests/ackstore_connect_purge.rs.
 
-	const total = 10
-	// Planted entry ABOVE the server cursor — simulates an ack recorded
-	// locally that never reached the broker. Must survive the purge.
-	const orphanSeq = uint64(10_000)
+const purgeTotal = 10
 
-	walCfg := ackstore.Config{Dir: walDir, Fsync: true}
-
-	// --- session 1: process + ack, then die without broker confirmation ---
-	store1, err := ackstore.OpenWAL(walCfg)
+func openStore(t *testing.T, dir string) *ackstore.WAL {
+	t.Helper()
+	w, err := ackstore.OpenWAL(ackstore.Config{Dir: dir})
 	if err != nil {
-		t.Fatalf("open wal 1: %v", err)
+		t.Fatalf("open the store: %v", err)
 	}
-	c1, err := arbitro.Connect(ctx, brokerAddr(),
-		arbitro.WithTimeout(5*time.Second),
-		arbitro.WithAckStore(store1),
-	)
+	t.Cleanup(func() { w.Close() })
+	return w
+}
+
+// purgeSession connects with the store in dir and subscribes the one consumer.
+func purgeSession(t *testing.T, stream, dir string) (*arbitro.Client, *ackstore.WAL, *arbitro.Subscription) {
+	t.Helper()
+	ctx, w := context.Background(), openStore(t, dir)
+	c, err := arbitro.Connect(ctx, brokerAddr(), arbitro.WithAckStore(w))
 	if err != nil {
-		t.Fatalf("connect 1: %v", err)
+		t.Fatalf("connect: %v", err)
 	}
-
-	if _, err := c1.CreateStream(ctx, stream, arbitro.StreamConfig{
-		SubjectFilter: stream + ".>",
-		MaxMsgs:       100000,
-		Journal:       arbitro.JournalTolerant,
-	}); err != nil && !arbitro.IsAlreadyExists(err) {
-		t.Fatalf("create stream: %v", err)
+	t.Cleanup(func() { c.Close() })
+	if _, err := c.UpsertStream(ctx, stream, arbitro.StreamConfig{SubjectFilter: stream + ".>"}); err != nil {
+		t.Fatalf("stream: %v", err)
 	}
-
-	for i := 0; i < total; i++ {
-		if err := c1.Publish(ctx, stream, stream+".job", []byte(fmt.Sprintf("job-%d", i))); err != nil {
-			t.Fatalf("publish %d: %v", i, err)
-		}
-	}
-
-	sub1, err := c1.Subscribe(ctx, stream, arbitro.ConsumerConfig{
-		Name:        "worker",
-		Filter:      stream + ".>",
-		AckPolicy:   arbitro.AckExplicit,
-		MaxInflight: 1000,
-		AckWait:     30 * time.Second,
-	})
+	sub, err := c.QueueSubscribe(ctx, stream, arbitro.QueueOptions{Group: "worker"})
 	if err != nil {
-		t.Fatalf("subscribe 1: %v", err)
+		t.Fatalf("subscribe: %v", err)
 	}
+	return c, w, sub
+}
 
-	processed := 0
-	timer := time.NewTimer(15 * time.Second)
-	for processed < total {
-		select {
-		case msg := <-sub1.Messages():
-			processed++
-			msg.Ack() // records seq into the WAL + acks the broker
-		case <-timer.C:
-			t.Fatalf("session1 timeout at %d/%d", processed, total)
-		}
-	}
-
-	// Let the acks reach the broker (cursor advances to `total`) and the
-	// background store sync flush the recorded seqs. NOTE: nothing confirms
-	// the WAL entries — all of them are still live when the session ends.
-	time.Sleep(500 * time.Millisecond)
-	if err := c1.Close(); err != nil {
-		t.Fatalf("close 1: %v", err)
-	}
-
-	// --- plant the orphan above the cursor, verify the precondition ---
-	{
-		w, err := ackstore.OpenWAL(walCfg)
-		if err != nil {
-			t.Fatalf("open wal (plant): %v", err)
-		}
-		slot, err := w.Slot(stream, "worker")
-		if err != nil {
-			t.Fatalf("slot: %v", err)
-		}
-		if err := slot.Record(orphanSeq); err != nil {
-			t.Fatalf("record orphan: %v", err)
-		}
-		if err := w.Sync(); err != nil {
-			t.Fatalf("sync: %v", err)
-		}
-		info, ok := w.SlotInfoByName(stream, "worker")
-		if !ok {
-			t.Fatal("slot info missing after plant")
-		}
-		if info.Live != total+1 {
-			t.Fatalf("precondition: want %d live (unconfirmed) entries, got %d", total+1, info.Live)
-		}
-		if err := w.Close(); err != nil {
-			t.Fatalf("close wal (plant): %v", err)
+// work publishes and acks, and returns the seqs: a stream that got the place of
+// a deleted one does not start at 1.
+func work(t *testing.T, c *arbitro.Client, stream string, sub *arbitro.Subscription) (seqs []uint64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for range purgeTotal {
+		if err := c.Publish(ctx, stream, stream+".job", nil); err != nil {
+			t.Fatalf("publish: %v", err)
 		}
 	}
-
-	// --- session 2: reconnect against the same WAL — the purge must fire ---
-	store2, err := ackstore.OpenWAL(walCfg)
+	msgs, err := sub.Fetch(ctx, purgeTotal)
 	if err != nil {
-		t.Fatalf("open wal 2: %v", err)
+		t.Fatalf("%d of %d messages came: %v", len(msgs), purgeTotal, err)
 	}
-	c2, err := arbitro.Connect(ctx, brokerAddr(),
-		arbitro.WithTimeout(5*time.Second),
-		arbitro.WithAckStore(store2),
-	)
-	if err != nil {
-		t.Fatalf("connect 2: %v", err)
+	for _, m := range msgs {
+		m.Ack()
+		seqs = append(seqs, m.Seq())
 	}
-	defer c2.Close()
+	return seqs
+}
 
-	// Same durable consumer name → same server-side cursor (= total).
-	if _, err := c2.Subscribe(ctx, stream, arbitro.ConsumerConfig{
-		Name:        "worker",
-		Filter:      stream + ".>",
-		AckPolicy:   arbitro.AckExplicit,
-		MaxInflight: 1000,
-		AckWait:     30 * time.Second,
-	}); err != nil {
-		t.Fatalf("subscribe 2: %v", err)
-	}
-
-	// The subscribe-time AckStateReq → AckStateRep round-trip is async;
-	// poll the store until the purge lands (or time out).
-	deadline := time.Now().Add(10 * time.Second)
-	var final ackstore.SlotInfo
+// remembers waits until the store holds want seqs, and returns what it holds.
+func remembers(t *testing.T, w *ackstore.WAL, stream string, want int) ackstore.SlotInfo {
+	t.Helper()
+	late := time.Now().Add(5 * time.Second)
 	for {
-		info, ok := store2.SlotInfoByName(stream, "worker")
-		if ok {
-			final = info
-			if info.Live == 1 {
-				break
-			}
+		info, _ := w.SlotInfoByName(stream, "worker")
+		if info.Live == want {
+			return info
 		}
-		if time.Now().After(deadline) {
-			break
+		if time.Now().After(late) {
+			t.Fatalf("%d seqs instead of %d", info.Live, want)
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestTheStoreForgetsWhileTheConnectionLasts(t *testing.T) {
+	stream := uniqueName("ackstore-forget")
+	c, w, sub := purgeSession(t, stream, t.TempDir())
+	work(t, c, stream, sub)
+	remembers(t, w, stream, 0)
+	c.DeleteStream(context.Background(), stream)
+}
+
+// A session that died before the broker told it anything leaves its seqs.
+func TestAckStoreConnectPurge(t *testing.T) {
+	stream, dir := uniqueName("ackstore-purge"), t.TempDir()
+	c, _, sub := purgeSession(t, stream, dir)
+	seqs := work(t, c, stream, sub)
+	if err := c.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 
-	if final.Live != 1 {
-		t.Fatalf("entries at or below the server cursor (%d) must be purged on connect; got %d live entries (min=%d max=%d)",
-			total, final.Live, final.MinSeq, final.MaxSeq)
+	lost := seqs[len(seqs)-1] + 10_000 // an ack that the broker never got
+	left := openStore(t, dir)
+	slot, err := left.Slot(stream, "worker")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if final.MinSeq != orphanSeq {
-		t.Fatalf("the entry above the server cursor must be untouched: min=%d want %d", final.MinSeq, orphanSeq)
+	for _, seq := range append(seqs, lost) {
+		if err := slot.Record(seq); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Logf("purge OK: %d stale entries dropped, orphan %d preserved", total, orphanSeq)
+	if live := slot.Info().Live; live != purgeTotal+1 {
+		t.Fatalf("%d seqs were planted", live)
+	}
+	if err := left.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	c2.DeleteStream(ctx, stream)
+	c, w, _ := purgeSession(t, stream, dir)
+	if info := remembers(t, w, stream, 1); info.MinSeq != lost {
+		t.Fatalf("the seq above the cursor is %d, want %d", info.MinSeq, lost)
+	}
+	c.DeleteStream(context.Background(), stream)
 }
