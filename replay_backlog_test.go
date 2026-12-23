@@ -3,6 +3,7 @@ package arbitro
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -175,10 +176,9 @@ func drainExactly(t *testing.T, stream string, expected int, timeout time.Durati
 	return seen
 }
 
-// TestReplaySaturationNeverDrops hammers the fire-and-forget path without ever
-// awaiting the broker — the case that fills the outbound queue. A full queue is
-// ErrQueueFull and the message was not taken; every one the call accepts must
-// land.
+// TestReplaySaturationNeverDrops hammers the fire-and-forget path — the case
+// that fills the outbound queue. A full queue is ErrQueueFull and the message was
+// not taken: it goes again with a call that waits for room. All must land.
 func TestReplaySaturationNeverDrops(t *testing.T) {
 	admin := dialOrSkip(t)
 	defer admin.Close()
@@ -193,7 +193,7 @@ func TestReplaySaturationNeverDrops(t *testing.T) {
 	}
 	defer func() { _ = admin.DeleteStream(context.Background(), name) }()
 
-	pub, err := Connect(ctx, replayAddr(), WithWriteQueue(256, 0))
+	pub, err := Connect(ctx, replayAddr(), WithWriteQueue(16, 0))
 	if err != nil {
 		t.Fatalf("publisher connect: %v", err)
 	}
@@ -205,22 +205,22 @@ func TestReplaySaturationNeverDrops(t *testing.T) {
 
 	const total = 20000
 	refused := 0
-	for i := 0; i < total; {
+	for i := range total {
 		p := make([]byte, 64)
 		binary.LittleEndian.PutUint32(p, uint32(i))
-		switch err := pub.PublishFireAndForget(streamID, name+".evt", p); err {
-		case nil:
-			i++
-		case ErrQueueFull:
+		err := pub.PublishFireAndForget(streamID, name+".evt", p)
+		if errors.Is(err, ErrQueueFull) {
 			refused++
-			time.Sleep(time.Millisecond)
-		default:
+			err = pub.Publish(ctx, name, name+".evt", p)
+		}
+		if err != nil {
 			t.Fatalf("publish %d: %v", i, err)
 		}
 	}
 	if refused == 0 {
 		t.Fatal("the queue was never full")
 	}
+	t.Logf("the queue was full %d times", refused)
 
 	seen := drainExactly(t, name, total, 60*time.Second)
 	if len(seen) != total {
