@@ -305,15 +305,3 @@ type publishOptions struct {
 func WithMsgID(id string) PublishOption {
 	return func(o *publishOptions) { o.msgID = id }
 }
-
-// DeleteStreamOption configures stream deletion.
-type DeleteStreamOption func(*deleteStreamOptions)
-
-type deleteStreamOptions struct {
-	keepData bool
-}
-
-// KeepData preserves journal bytes when deleting a stream.
-func KeepData() DeleteStreamOption {
-	return func(o *deleteStreamOptions) { o.keepData = true }
-}

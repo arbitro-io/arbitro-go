@@ -30,14 +30,10 @@ func (c *Client) UpsertStream(ctx context.Context, name string, cfg StreamConfig
 	return c.CreateStream(ctx, name, cfg)
 }
 
-// DeleteStream removes a stream from the broker.
-func (c *Client) DeleteStream(ctx context.Context, name string, opts ...DeleteStreamOption) error {
-	do := deleteStreamOptions{}
-	for _, fn := range opts {
-		fn(&do)
-	}
+// DeleteStream removes a stream from the broker, with its messages.
+func (c *Client) DeleteStream(ctx context.Context, name string) error {
 	_, err := c.request(ctx, func(seq uint64) ([]byte, error) {
-		return proto.EncodeDeleteStream(seq, []byte(name), !do.keepData)
+		return proto.EncodeDeleteStream(seq, []byte(name))
 	})
 	if err == nil {
 		c.streams.forget(name)

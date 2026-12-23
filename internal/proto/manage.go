@@ -167,20 +167,12 @@ func EncodeCreateStream(seq uint64, name, filter []byte, maxMsgs, maxBytes, maxA
 	})
 }
 
-type deleteStreamPayload struct {
-	Name       []int `json:"name"`
-	DeleteData bool  `json:"delete_data"`
-}
-
-func EncodeDeleteStream(seq uint64, name []byte, deleteData bool) ([]byte, error) {
-	return packCold(ActionDeleteStream, seq, deleteStreamPayload{
-		Name:       bytesArr(name),
-		DeleteData: deleteData,
-	})
-}
-
 type nameOnlyPayload struct {
 	Name []int `json:"name"`
+}
+
+func EncodeDeleteStream(seq uint64, name []byte) ([]byte, error) {
+	return packCold(ActionDeleteStream, seq, nameOnlyPayload{Name: bytesArr(name)})
 }
 
 func EncodeGetStream(seq uint64, name []byte) ([]byte, error) {

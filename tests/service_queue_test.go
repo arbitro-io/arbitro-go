@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/arbitro-io/arbitro-go"
 )
@@ -48,4 +49,28 @@ func TestServiceWorkersShareLoadAcrossInstances(t *testing.T) {
 	if len(first) == 0 || len(second) == 0 {
 		t.Errorf("the load was not shared: %d and %d", len(first), len(second))
 	}
+}
+
+// Whoever upgrades does not have to stop everything first: every instance of a
+// client up to 0.8 has a consumer of its own for the replies.
+func TestServiceStartsNextToOlderInstances(t *testing.T) {
+	c, name := connectT(t), uniqueName("svcold")
+	stream := "_svc-" + name
+	_, err := c.CreateStream(ctx, stream, arbitro.StreamConfig{SubjectFilter: "_svc." + name + ".>", MaxAge: time.Hour})
+	check(t, err)
+	t.Cleanup(func() { c.DeleteStream(ctx, stream) })
+	older := func(number string) {
+		_, err := c.CreateConsumer(ctx, stream, arbitro.ConsumerConfig{
+			Name:      stream + "-reply-" + number,
+			Filter:    "_svc." + name + "._r." + number + ".>",
+			Fanout:    true,
+			AckPolicy: arbitro.AckExplicit,
+		})
+		check(t, err)
+	}
+	older("1")
+	s := service(t, c, name)
+	older("2")
+	s.Handle("who", answers("me"))
+	hears(t, s, name, "who", "x", "me")
 }

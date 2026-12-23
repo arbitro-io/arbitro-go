@@ -257,8 +257,7 @@ stream, _ := client.CreateStream(ctx, "orders", arbitro.StreamConfig{
     IdempotencyWindow: 5 * time.Second,
 })
 
-client.DeleteStream(ctx, "orders")
-client.DeleteStream(ctx, "orders", arbitro.KeepData())
+client.DeleteStream(ctx, "orders") // and its messages
 info, _ := client.StreamInfo(ctx, "orders")
 streams, _ := client.ListStreams(ctx)
 exists, _ := client.StreamExists(ctx, "orders")

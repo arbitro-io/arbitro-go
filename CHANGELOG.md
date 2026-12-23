@@ -23,6 +23,8 @@ subscription is slow or a process dies. The wire protocol is the same.
   once with `Publish`, or call `ResolveStreamID` before.
 - **`Subscribe` returns the refusal of the broker.** It gave you a subscription
   that never received anything.
+- `KeepData` and `DeleteStreamOption` are gone. A stream deleted with `KeepData`
+  lost its messages like any other: no broker can keep them.
 - `MetricsSnapshot` has no `AcksDeferred`, `AcksConfirmed` and `AcksExpired` any
   more: what they counted is gone. New are `AckStoreErrors` and `UnknownFrames`.
 - `ServiceBuilder.SetMaxInflight(0)` is no limit, as everywhere else. It was 1024,
@@ -115,8 +117,12 @@ fails with `0x0208` while they are there.
 - Two processes of a service gave themselves the same number, and one could get the
   reply to the request of the other.
 - Every instance left two consumers on the broker for ever. All instances share two
-  now. **Delete the old ones**, `_svc-<name>-worker-<n>` and
-  `_svc-<name>-reply-<n>`.
+  now. Old and new instances work side by side. **Delete the old consumers**,
+  `_svc-<name>-worker-<n>` and `_svc-<name>-reply-<n>`, when the last old instance
+  is gone and a new one has started. Without either, the new one handles the
+  requests of the last hour again.
+- Replies come in below `_svc.<name>._re.`; it was `_r.`. The reply address in a
+  request says where, so nobody has to know.
 - A handler for `get` was also called for `get_all`. It gets `get` and
   `get.<anything>`, and of two that match the longer name counts.
 - A handler that panicked ended the process. It is called again after 250 ms, like
