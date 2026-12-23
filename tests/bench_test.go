@@ -4,6 +4,7 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -56,6 +57,7 @@ func BenchmarkPublishSync(b *testing.B) {
 // Client.PublishAsync (map-lookup path).
 func BenchmarkPublishAsync(b *testing.B) {
 	client := benchClient(b)
+	ctx := context.Background()
 	stream := benchStream(b, client)
 
 	payload := make([]byte, 128)
@@ -66,8 +68,11 @@ func BenchmarkPublishAsync(b *testing.B) {
 	b.ResetTimer()
 	b.SetBytes(128)
 
+	subject := stream + ".bench"
 	for i := 0; i < b.N; i++ {
-		client.PublishAsync(stream, stream+".bench", payload)
+		mustLeave(b, client.PublishAsync(stream, subject, payload), func() error {
+			return client.Publish(ctx, stream, subject, payload)
+		})
 	}
 }
 
@@ -94,7 +99,20 @@ func BenchmarkStreamPublishAsync(b *testing.B) {
 	b.SetBytes(128)
 
 	for i := 0; i < b.N; i++ {
-		stream.PublishAsync(subject, payload)
+		mustLeave(b, stream.PublishAsync(subject, payload), func() error {
+			return stream.Publish(ctx, subject, payload)
+		})
+	}
+}
+
+// mustLeave makes a fire-and-forget publish count only when it left: a full
+// queue refused the message, so it goes again and waits for room.
+func mustLeave(b *testing.B, err error, wait func() error) {
+	if errors.Is(err, arbitro.ErrQueueFull) {
+		err = wait()
+	}
+	if err != nil {
+		b.Errorf("publish: %v", err)
 	}
 }
 
@@ -243,7 +261,9 @@ func BenchmarkThroughput1K(b *testing.B) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < msgCount; i++ {
-				stream.PublishAsync(subject, payload)
+				mustLeave(b, stream.PublishAsync(subject, payload), func() error {
+					return stream.Publish(ctx, subject, payload)
+				})
 			}
 		}()
 
@@ -308,7 +328,9 @@ func BenchmarkReplayDrain(b *testing.B) {
 	// Pre-load N msgs into the stream (fire-and-forget) and wait for them
 	// to be durably visible via a sync flush publish.
 	for i := 0; i < msgCount; i++ {
-		stream.PublishAsync(subject, payload)
+		mustLeave(b, stream.PublishAsync(subject, payload), func() error {
+			return stream.Publish(ctx, subject, payload)
+		})
 	}
 	if err := client.Publish(ctx, streamName, subject, payload); err != nil {
 		b.Fatalf("flush publish: %v", err)
@@ -370,7 +392,10 @@ func BenchmarkPublishBatchAsync(b *testing.B) {
 	b.SetBytes(64 * 256)
 
 	for i := 0; i < b.N; i++ {
-		client.PublishBatchAsync(stream, entries)
+		mustLeave(b, client.PublishBatchAsync(stream, entries), func() error {
+			_, err := client.PublishBatch(ctx, stream, entries)
+			return err
+		})
 	}
 	b.StopTimer()
 	// Final sync to ensure all frames are flushed — outside timing.
@@ -397,7 +422,9 @@ func BenchmarkPublishFireAndForget(b *testing.B) {
 	b.SetBytes(64)
 
 	for i := 0; i < b.N; i++ {
-		_ = client.PublishFireAndForget(streamID, subject, payload)
+		mustLeave(b, client.PublishFireAndForget(streamID, subject, payload), func() error {
+			return client.Publish(ctx, stream, subject, payload)
+		})
 	}
 }
 
@@ -420,7 +447,9 @@ func BenchmarkPublishParallelFireAndForget(b *testing.B) {
 
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			_ = client.PublishFireAndForget(streamID, subject, payload)
+			mustLeave(b, client.PublishFireAndForget(streamID, subject, payload), func() error {
+				return client.Publish(ctx, stream, subject, payload)
+			})
 		}
 	})
 }
