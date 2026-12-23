@@ -142,6 +142,8 @@ fails with `0x0208` while they are there.
   one had acked with it.
 - The log is rewritten from 8 MiB on, not 64, and only when it has doubled. Acks
   wait while that happens: about 35 ms instead of 230.
+- `MaxCap` also holds after a restart. Everything that was still in the log came
+  back.
 
 ### Fixed — `WithPrefix`
 

@@ -76,6 +76,40 @@ func TestWAL_AFullLogIsRewrittenOnlyWhenItDoubled(t *testing.T) {
 	}
 }
 
+// A full slot does not write down what it forgets, so the log says more.
+func TestWAL_TheCapHoldsAfterARestart(t *testing.T) {
+	const maxCap = 100
+	dir := t.TempDir()
+	open := func() (*WAL, SlotRef) {
+		w, _ := openTestWAL(t, dir, func(c *Config) { c.MaxCap = maxCap })
+		return w, mustSlot(t, w, "s", "c")
+	}
+	w, slot := open()
+	for seq := uint64(1); seq <= 10_000; seq++ {
+		slot.Record(seq)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	w, slot = open()
+	defer w.Close()
+	if info := slot.Info(); info.Live != maxCap || info.MinSeq != 9_901 {
+		t.Errorf("%d seqs came back, from %d on", info.Live, info.MinSeq)
+	}
+	if err := w.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	if size := w.Metrics().FileSize; size > 1024 {
+		t.Errorf("%d seqs are live, and the log has %d bytes", maxCap, size)
+	}
+	// And the oldest one makes room for the next.
+	slot.Record(10_001)
+	if info := slot.Info(); info.Live != maxCap || info.MinSeq != 9_902 {
+		t.Errorf("%d seqs are live, from %d on", info.Live, info.MinSeq)
+	}
+}
+
 // The broker is asked every second, and mostly it has nothing new to say.
 func TestWAL_ACursorThatBringsNothingNewIsNotWritten(t *testing.T) {
 	w, _ := openTestWAL(t, t.TempDir(), nil)

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 )
@@ -14,6 +16,18 @@ import (
 type rebuildSlot struct {
 	st   *slotState
 	live map[uint64]int64 // seq → ts
+}
+
+// keepNewest cuts what the log says down to the maxCap largest seqs. A full
+// slot does not write down what it forgets, so the log says more.
+func (rs *rebuildSlot) keepNewest(maxCap int) {
+	over := len(rs.live) - maxCap
+	if over <= 0 {
+		return
+	}
+	for _, seq := range slices.Sorted(maps.Keys(rs.live))[:over] {
+		delete(rs.live, seq)
+	}
 }
 
 // replay rebuilds the in-memory slot table + live sets from the log file.
@@ -120,6 +134,7 @@ func (w *WAL) replay() error {
 		}
 		st.stream = nm[0]
 		st.consumer = nm[1]
+		rs.keepNewest(w.cfg.MaxCap)
 		// Populate the live set + fifo (sorted for deterministic bounds).
 		seqs := make([]uint64, 0, len(rs.live))
 		for seq := range rs.live {

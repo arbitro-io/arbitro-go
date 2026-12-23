@@ -46,6 +46,9 @@ func (w *WAL) Compact() error {
 	if err != nil {
 		return err
 	}
+	for _, rs := range slots {
+		rs.keepNewest(w.cfg.MaxCap)
+	}
 
 	// Write the compacted content to a temp file in the same dir.
 	tmpPath := filepath.Join(w.cfg.Dir, "ackstore.log.compact")
