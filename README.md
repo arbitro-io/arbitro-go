@@ -182,7 +182,7 @@ Build named services with automatic stream/consumer creation, handler dispatch, 
 ctx := context.Background()
 
 // Build a service — creates backing stream + consumer automatically
-svc, _ := client.Service("calculator").SetMaxInflight(1024).Build(ctx)
+svc, _ := client.Service("calculator").SetMaxInflight(1000).Build(ctx)
 defer svc.Close()
 
 // Register method handlers.

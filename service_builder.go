@@ -14,8 +14,6 @@ const (
 	// serviceAckWait is how long a handler may take before another instance gets
 	// its request too.
 	serviceAckWait = 30 * time.Second
-	// serviceMaxInflight is the default of SetMaxInflight.
-	serviceMaxInflight = 1024
 )
 
 // ServiceBuilder constructs a Service step by step.
@@ -27,11 +25,11 @@ type ServiceBuilder struct {
 
 // Service returns a ServiceBuilder for the given name.
 func (c *Client) Service(name string) *ServiceBuilder {
-	return &ServiceBuilder{client: c, name: name, maxInflight: serviceMaxInflight}
+	return &ServiceBuilder{client: c, name: name, maxInflight: defaultMaxInflight}
 }
 
 // SetMaxInflight sets how many requests are handled at once, by all instances
-// of the service together (default: 1024). At most 65535; 0 is 1000.
+// of the service together (default: 1000, and so is 0). At most 65535.
 func (b *ServiceBuilder) SetMaxInflight(n uint32) *ServiceBuilder {
 	b.maxInflight = n
 	return b

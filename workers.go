@@ -1,6 +1,7 @@
 package arbitro
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -31,10 +32,11 @@ type workerGroup struct {
 // consumer is one for all, named after its settings: a worker that dies leaves
 // none behind, and a new version may come with others.
 func (g workerGroup) consumer() ConsumerConfig {
+	maxInflight := cmp.Or(g.maxInflight, defaultMaxInflight)
 	return ConsumerConfig{
-		Name:  fmt.Sprintf("%s_%dx%d", g.name, g.maxInflight, g.ackWait.Milliseconds()),
+		Name:  fmt.Sprintf("%s_%dx%d", g.name, maxInflight, g.ackWait.Milliseconds()),
 		Group: g.name, Filter: g.filter,
-		AckPolicy: AckExplicit, MaxInflight: g.maxInflight, AckWait: g.ackWait,
+		AckPolicy: AckExplicit, MaxInflight: maxInflight, AckWait: g.ackWait,
 	}
 }
 

@@ -38,7 +38,7 @@ func (c *Client) Workflow(name string) *WorkflowBuilder {
 		name:           name,
 		maxRetries:     3,
 		ackWait:        30 * time.Second,
-		maxInflight:    10,
+		maxInflight:    defaultMaxInflight,
 		maxContextSize: 256 * 1024,
 	}
 }
@@ -133,7 +133,8 @@ func (b *WorkflowBuilder) AckWait(d time.Duration) *WorkflowBuilder {
 }
 
 // MaxInflight sets how many messages are handled at once, by all workers of
-// this workflow together (default 10). 0 is 1000.
+// this workflow together (default 1000, and so is 0). Set less if the steps
+// call something that cannot take as many.
 func (b *WorkflowBuilder) MaxInflight(n int) *WorkflowBuilder {
 	b.maxInflight = uint16(n)
 	return b.expect(n >= 0 && n <= math.MaxUint16, "MaxInflight %d is not in 0..65535", n)

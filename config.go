@@ -31,6 +31,9 @@ const (
 	AckExplicit uint32 = 1
 )
 
+// defaultMaxInflight is the MaxInflight of a consumer with acks that sets none.
+const defaultMaxInflight = 1000
+
 // Deliver policies for consumer start position.
 const (
 	DeliverAll        uint32 = 0

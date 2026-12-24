@@ -84,11 +84,14 @@ func (c *Client) ensureConsumer(ctx context.Context, stream string, cfg Consumer
 	return id, err
 }
 
-// createConsumer sends cfg as it is: no default, no prefix.
+// createConsumer sends the name, the group and the filters of cfg as they are.
 func (c *Client) createConsumer(ctx context.Context, streamID uint32, cfg ConsumerConfig) (uint32, error) {
 	var deliverMode uint32 = 1 // Queue
 	if cfg.Fanout {
 		deliverMode = 0 // Fanout
+	}
+	if cfg.AckPolicy == AckExplicit && cfg.MaxInflight == 0 {
+		cfg.MaxInflight = defaultMaxInflight // zero was no limit up to broker 0.8.0
 	}
 	id, err := c.ask(ctx, "create consumer", func(seq uint64) ([]byte, error) {
 		return proto.EncodeCreateConsumer(

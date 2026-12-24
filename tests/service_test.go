@@ -69,7 +69,7 @@ func TestInstancesThatComeAndGoLeaveNothingBehind(t *testing.T) {
 		t.Errorf("%d consumers", len(all))
 	}
 	// The names all clients agree on (service/names.rs, workers.rs).
-	for _, consumer := range []string{stream + "-reply", stream + "-worker_1024x30000"} {
+	for _, consumer := range []string{stream + "-reply", stream + "-worker_1000x30000"} {
 		if there, err := c.ConsumerExists(ctx, stream, consumer); !there {
 			t.Errorf("no consumer %s: %v", consumer, err)
 		}
