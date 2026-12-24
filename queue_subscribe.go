@@ -7,7 +7,7 @@ import (
 
 // QueueOptions tunes a durable work queue. The zero value is the common
 // case: Group defaults to the stream name, no subject filter, broker-default
-// redelivery deadline, unlimited in-flight.
+// redelivery deadline, 1000 in flight.
 //
 // AckPolicy is deliberately absent — a work queue is always AckExplicit.
 // Letting a caller pick AckNone would build a queue that silently drops jobs
@@ -34,7 +34,7 @@ type QueueOptions struct {
 	AckWait time.Duration
 
 	// Cap on delivered-but-unacked messages across the queue — the
-	// backpressure valve. Zero is unlimited.
+	// backpressure valve. Zero is 1000.
 	MaxInflight uint16
 
 	// Where a brand-new queue starts reading. Ignored on later joins, when

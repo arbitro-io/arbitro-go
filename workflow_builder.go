@@ -133,7 +133,7 @@ func (b *WorkflowBuilder) AckWait(d time.Duration) *WorkflowBuilder {
 }
 
 // MaxInflight sets how many messages are handled at once, by all workers of
-// this workflow together (default 10). 0 is no limit.
+// this workflow together (default 10). 0 is 1000.
 func (b *WorkflowBuilder) MaxInflight(n int) *WorkflowBuilder {
 	b.maxInflight = uint16(n)
 	return b.expect(n >= 0 && n <= math.MaxUint16, "MaxInflight %d is not in 0..65535", n)

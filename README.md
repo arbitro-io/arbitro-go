@@ -170,8 +170,9 @@ done for good.
 A slow subscription does not stop the others, nor the replies to your calls. The
 client holds what you have not taken yet: 4,096 messages for each subscription,
 and up to 64 MiB more for all of them together (`WithMaxBufferedBytes`). Past that
-it stops reading and the broker waits. With large messages, or in a handler that
-makes calls, set `MaxInflight` so that less is on its way.
+it stops reading and the broker waits. In a handler that makes calls, what is on
+its way has to fit in there: the broker sends up to `MaxInflight` messages (default
+1000) before it needs an ack. Set a lower one for messages over 64 KB.
 
 ## Service (Request/Reply RPC)
 

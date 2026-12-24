@@ -221,8 +221,8 @@ func WithWriteQueue(cap int, maxBlock time.Duration) Option {
 //
 // The first 4096 messages of each subscription are in the channel of
 // Subscription.Messages, and do not count. What bounds those is the MaxInflight
-// of the consumer. Set it too where a handler makes requests, so that what is in
-// flight fits in here: without it all that is in the stream comes.
+// of the consumer. Where a handler makes requests, what is in flight has to fit
+// in here: the default MaxInflight, 1000, does up to 64 KB for each message.
 func WithMaxBufferedBytes(n int64) Option {
 	return func(o *clientOptions) { o.maxBufferedBytes = n }
 }

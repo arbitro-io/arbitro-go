@@ -64,11 +64,13 @@ type ConsumerConfig struct {
 	// members of one group share the messages round-robin, different groups
 	// each get their own copy. In fanout mode the group is inert, and the
 	// name-derived default is a group of one, so fanout delivery is unchanged.
-	Group               string
-	Filter              string
-	Fanout              bool
-	AckPolicy           uint32
-	DeliverPolicy       uint32
+	Group         string
+	Filter        string
+	Fanout        bool
+	AckPolicy     uint32
+	DeliverPolicy uint32
+	// MaxInflight is how many messages may be delivered and not acked. Only
+	// with AckExplicit. Zero is 1000.
 	MaxInflight         uint16
 	AckWait             time.Duration
 	MaxDeliver          uint32

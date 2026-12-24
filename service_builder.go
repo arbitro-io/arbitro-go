@@ -31,7 +31,7 @@ func (c *Client) Service(name string) *ServiceBuilder {
 }
 
 // SetMaxInflight sets how many requests are handled at once, by all instances
-// of the service together (default: 1024). At most 65535; 0 is no limit.
+// of the service together (default: 1024). At most 65535; 0 is 1000.
 func (b *ServiceBuilder) SetMaxInflight(n uint32) *ServiceBuilder {
 	b.maxInflight = n
 	return b

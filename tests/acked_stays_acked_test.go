@@ -24,7 +24,7 @@ func plainClient(t *testing.T) *arbitro.Client {
 
 func queueOf(t *testing.T, c *arbitro.Client, stream string) *arbitro.Subscription {
 	t.Helper()
-	sub, err := c.QueueSubscribe(context.Background(), stream, arbitro.QueueOptions{Group: "w"})
+	sub, err := c.QueueSubscribe(context.Background(), stream, arbitro.QueueOptions{Group: "w", MaxInflight: burst})
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}

@@ -27,9 +27,10 @@ subscription is slow or a process dies. The wire protocol is the same.
   lost its messages like any other: no broker can keep them.
 - `MetricsSnapshot` has no `AcksDeferred`, `AcksConfirmed` and `AcksExpired` any
   more: what they counted is gone. New are `AckStoreErrors` and `UnknownFrames`.
-- `ServiceBuilder.SetMaxInflight(0)` is no limit, as everywhere else. It was 1024,
-  which is still the default. More than 65,535 is an error of `Build`: 65,536
-  meant no limit.
+- **With the new broker a `MaxInflight` of zero is 1000**; it was no limit. More is
+  up to 65,535. The same goes for a queue, a service and a workflow.
+- `ServiceBuilder.SetMaxInflight` with more than 65,535 is an error of `Build`:
+  65,536 meant no limit. The default is still 1024.
 - `Service.Handle` returns a `*ServiceHandle`.
 - `WorkflowBuilder.MaxRetries` counts the retries after the first call, as in the
   Rust client. A builder without a step, or with a compensation for a step that is
