@@ -20,7 +20,7 @@ const replayBatch = proto.MaxSubscribeBatch / 2
 // name/group). The sub ids are replayed verbatim: the client owns them, and
 // the routes are keyed by them.
 func (c *Client) replay() [][]byte {
-	// Its own frame is still on the way, and a second one would be refused.
+	// Its own frame is on the way: with a second one its messages come twice.
 	opening := func(sub *Subscription) bool { return c.conn.Awaits(sub.openedBy) }
 	var frames [][]byte
 	for subs := range slices.Chunk(slices.DeleteFunc(c.subs.all(), opening), replayBatch) {

@@ -61,6 +61,7 @@ func (s *Service) Request(ctx context.Context, target, method string, payload []
 		return nil, err
 	}
 	defer s.replies.forget(number)
+	defer s.client.conn.AwaitMessage()()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 

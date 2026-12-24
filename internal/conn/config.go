@@ -50,8 +50,9 @@ type Config struct {
 	// forever, which has to be asked for.
 	MaxBlock time.Duration
 
-	// MaxBufferedBytes is what the subscriptions may hold between them before
-	// the client stops reading. Zero means DefaultMaxBufferedBytes.
+	// MaxBufferedBytes is what the subscriptions may hold between them, beside
+	// what is in their channels, before the client stops reading. Zero means
+	// DefaultMaxBufferedBytes.
 	MaxBufferedBytes int64
 
 	Reconnect ReconnectConfig

@@ -3,6 +3,7 @@ package arbitro
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -78,6 +79,36 @@ func TestARequestIsAnsweredWithHalfTheLimitUnread(t *testing.T) {
 			t.Errorf("publish: %v", err)
 		}
 	})
+}
+
+// The reply is a message, and comes behind those that nobody takes.
+func TestACallIsAnsweredWithHalfTheLimitUnread(t *testing.T) {
+	c, s := newFakeBroker(t).connect(WithMaxBufferedBytes(4 << 20))
+	svc, err := c.Service("s").Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	mine := svc.replies.prefix
+	all := c.subs.all()
+	replies := all[slices.IndexFunc(all, func(s *Subscription) bool { return string(s.filters[0]) == mine+">" })]
+	unread := mustSubscribe(t, c, "unread")
+	answered := make(chan error, 1)
+	go func() {
+		_, err := svc.Request(context.Background(), "other", "work", nil, patience)
+		answered <- err
+	}()
+	s.next(t, isAction(proto.ActionPublishWithReply))
+	go func() {
+		overfill(s, unread)
+		for seq := uint64(1); seq <= 3; seq++ {
+			s.deliver(unread, seq, make([]byte, 1<<20))
+		}
+		s.deliverOn(mine+"1", replies, 1, []byte("done"))
+	}()
+	if err := <-answered; err != nil {
+		t.Error(err)
+	}
 }
 
 // The broker serves the backlog of a stream before the reply to Subscribe.

@@ -218,6 +218,11 @@ func WithWriteQueue(cap int, maxBlock time.Duration) Option {
 // what the application has not taken yet. Past it the client stops reading, and
 // the broker waits: a request then times out unless messages are taken
 // meanwhile. With no request open it stops at half. Zero keeps 64 MiB.
+//
+// The first 4096 messages of each subscription are in the channel of
+// Subscription.Messages, and do not count. What bounds those is the MaxInflight
+// of the consumer. Set it too where a handler makes requests, so that what is in
+// flight fits in here: without it all that is in the stream comes.
 func WithMaxBufferedBytes(n int64) Option {
 	return func(o *clientOptions) { o.maxBufferedBytes = n }
 }

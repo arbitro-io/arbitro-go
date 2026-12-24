@@ -48,7 +48,8 @@ subscription is slow or a process dies. The wire protocol is the same.
 - **`Subscription.RecvBatch`** — takes the messages that are here, and waits only
   when there is none. `Fetch` waits for all it was asked for.
 - **`WithMaxBufferedBytes`** — how much the subscriptions may hold of what you have
-  not taken yet, 64 MiB unless set. Past it the client stops reading.
+  not taken yet, 64 MiB unless set, beside the 4,096 messages in the channel of
+  each. Past it the client stops reading.
 - `ServiceHandle.Stop` takes a handler away. `Service.Stopped()` is closed when the
   last one has finished.
 - `StreamConfig.Retention` and `StreamConfig.Discard`, with their constants.

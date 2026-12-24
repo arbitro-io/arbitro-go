@@ -129,7 +129,10 @@ func (s *fakeSession) refuse(f fakeFrame, code uint16) {
 }
 
 func (s *fakeSession) deliver(sub *Subscription, seq uint64, payload []byte) error {
-	const subject = "s.x"
+	return s.deliverOn("s.x", sub, seq, payload)
+}
+
+func (s *fakeSession) deliverOn(subject string, sub *Subscription, seq uint64, payload []byte) error {
 	body := binary.LittleEndian.AppendUint32(nil, sub.consumerID)
 	body = binary.LittleEndian.AppendUint32(body, sub.id)
 	body = binary.LittleEndian.AppendUint32(body, uint32(len(subject)))

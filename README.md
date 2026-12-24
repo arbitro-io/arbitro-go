@@ -168,9 +168,10 @@ subscription is over: you closed it, its consumer was deleted, or the client is
 done for good.
 
 A slow subscription does not stop the others, nor the replies to your calls. The
-client holds what you have not taken yet, up to 64 MiB for all subscriptions
-together (`WithMaxBufferedBytes`); past that it stops reading and the broker
-waits.
+client holds what you have not taken yet: 4,096 messages for each subscription,
+and up to 64 MiB more for all of them together (`WithMaxBufferedBytes`). Past that
+it stops reading and the broker waits. With large messages, or in a handler that
+makes calls, set `MaxInflight` so that less is on its way.
 
 ## Service (Request/Reply RPC)
 
