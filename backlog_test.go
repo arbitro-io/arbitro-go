@@ -62,6 +62,24 @@ func TestAFullSubscriptionDoesNotStopTheConnection(t *testing.T) {
 	}
 }
 
+// What is held is over half the limit, where the client stops reading, and
+// under the limit, up to where it reads for a reply.
+func TestARequestIsAnsweredWithHalfTheLimitUnread(t *testing.T) {
+	c, s := newFakeBroker(t).connect(WithMaxBufferedBytes(4 << 20))
+	unread := mustSubscribe(t, c, "unread")
+	mustSubscribe(t, c, "hungry") // the reader goes on for this one, up to half
+	overfill(s, unread)
+	for seq := uint64(1); seq <= 3; seq++ {
+		s.deliver(unread, seq, make([]byte, 1<<20))
+	}
+	time.Sleep(100 * time.Millisecond)
+	within(t, "a request with half the limit unread", func() {
+		if err := c.Publish(context.Background(), "s", "s.x", nil); err != nil {
+			t.Errorf("publish: %v", err)
+		}
+	})
+}
+
 // The broker serves the backlog of a stream before the reply to Subscribe.
 func TestSubscribeReturnsWithABacklogInFrontOfTheReply(t *testing.T) {
 	b := newFakeBroker(t)

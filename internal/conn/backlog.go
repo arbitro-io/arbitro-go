@@ -36,12 +36,12 @@ func (c *Connection) Nudge() { c.backlog.nudge() }
 // hold waits until it is worth reading on. It resumes at half of what stopped
 // it, so that it does not stop again at the next frame.
 func (c *Connection) hold(s *session) {
-	if !c.mustStop(c.cfg.MaxBufferedBytes) {
+	if !c.mustStop(c.cfg.MaxBufferedBytes / 2) {
 		return
 	}
 	c.backlog.paused.Store(true)
 	defer c.backlog.paused.Store(false)
-	for c.mustStop(c.cfg.MaxBufferedBytes / 2) {
+	for c.mustStop(c.cfg.MaxBufferedBytes / 4) {
 		select {
 		case <-c.backlog.wake:
 		case <-s.writerEnded:
@@ -52,11 +52,16 @@ func (c *Connection) hold(s *session) {
 	s.sawPong()
 }
 
-func (c *Connection) mustStop(limit int64) bool {
-	if c.ending.Load() {
-		return false
-	}
+// mustStop says no while a reply can still come, up to the limit. With nobody
+// waiting for one, enough bytes are enough.
+func (c *Connection) mustStop(enough int64) bool {
 	held := c.backlog.held.Load()
-	return held >= limit ||
-		c.pending.Len() == 0 && (held >= limit/2 || !c.events.Hungry())
+	switch {
+	case c.ending.Load():
+		return false
+	case c.pending.Len() > 0:
+		return held >= c.cfg.MaxBufferedBytes
+	default:
+		return held >= enough || !c.events.Hungry()
+	}
 }

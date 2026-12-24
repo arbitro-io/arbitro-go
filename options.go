@@ -216,7 +216,8 @@ func WithWriteQueue(cap int, maxBlock time.Duration) Option {
 
 // WithMaxBufferedBytes sets how much the subscriptions may hold between them of
 // what the application has not taken yet. Past it the client stops reading, and
-// the broker waits. Zero keeps 64 MiB.
+// the broker waits: a request then times out unless messages are taken
+// meanwhile. With no request open it stops at half. Zero keeps 64 MiB.
 func WithMaxBufferedBytes(n int64) Option {
 	return func(o *clientOptions) { o.maxBufferedBytes = n }
 }
