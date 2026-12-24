@@ -100,6 +100,27 @@ func TestAcksBeforeCloseOfASubscriptionCount(t *testing.T) {
 	nothingLeft(t, c, stream)
 }
 
+func TestAckSyncSaysWhetherTheBrokerTookIt(t *testing.T) {
+	c := plainClient(t)
+	stream := newStream(t, connectT(t), "ack-sync")
+	sub := queueOf(t, c, stream)
+	check(t, c.Publish(ctx, stream, stream+".x", []byte("one")))
+	msg := arrives(t, sub, "one")
+	// A Msg remembers that it was acked. Only a copy asks the broker again.
+	again, late := *msg, *msg
+	for i, m := range []*arbitro.Msg{msg, msg, &again} {
+		took, err := m.AckSync(ctx)
+		check(t, err)
+		if want := i == 0; took != want {
+			t.Fatalf("call %d: the broker took it: %v, want %v", i, took, want)
+		}
+	}
+	c.Close()
+	if _, err := late.AckSync(ctx); !errors.Is(err, arbitro.ErrClosed) {
+		t.Fatalf("nobody is there to answer: %v", err)
+	}
+}
+
 func TestAcksBeforeCloseOfAClientCount(t *testing.T) {
 	stream := uniqueName("acked-client")
 	fill(t, stream, burst)

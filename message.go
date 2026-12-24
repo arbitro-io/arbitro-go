@@ -118,11 +118,40 @@ func (m *Msg) Ack() {
 		return
 	}
 	m.acked = true
-	if m.slot != nil {
-		m.client.storeFailed("record", m.slot.Record(m.seq))
-	}
+	m.record()
 	if m.client.conn.Ack(m.consumerID, m.subID, m.seq) == nil {
 		m.client.acksSent.Add(1)
+	}
+}
+
+// AckSync is an Ack that waits until the broker has it. False means that the
+// broker did not wait for this ack: the message was acked before, or is to be
+// delivered again. After an error it is not known, and AckSync can be called
+// again.
+//
+// Every call is a round-trip, so one after the other is much slower than Ack.
+// The broker writes the progress of a consumer down within half a second: one
+// that crashes before that may still deliver the message again. A broker older
+// than this method does not answer, and the call times out.
+func (m *Msg) AckSync(ctx context.Context) (bool, error) {
+	if m.acked {
+		return false, nil
+	}
+	m.record()
+	inFlight, err := m.client.ask(ctx, "ack", func(seq uint64) ([]byte, error) {
+		return proto.EncodeAck(seq, m.consumerID, m.subID, m.seq, proto.FlagAckReq), nil
+	})
+	if err != nil {
+		return false, err
+	}
+	m.acked = true
+	m.client.acksSent.Add(1)
+	return inFlight > 0, nil
+}
+
+func (m *Msg) record() {
+	if m.slot != nil {
+		m.client.storeFailed("record", m.slot.Record(m.seq))
 	}
 }
 

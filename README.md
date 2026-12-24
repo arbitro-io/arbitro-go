@@ -397,7 +397,8 @@ msg.ReplyTo()      // []byte (reply_to field, nil if none)
 msg.Seq()          // uint64
 msg.ConsumerID()   // uint32
 msg.Dup()          // bool (redelivery flag)
-msg.Ack()          // explicit ack (batched)
+msg.Ack()          // explicit ack (batched, waits for nothing)
+msg.AckSync(ctx)   // waits for the broker: true if it took the ack
 msg.Nack()         // immediate requeue
 msg.NackDelay(d)   // delayed requeue
 msg.Copy()         // MsgCopy (heap-safe)

@@ -45,7 +45,7 @@ func BenchmarkEncodePublish1K(b *testing.B) {
 func BenchmarkEncodeAck(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = EncodeAck(uint64(i), 5, 0xABCD1234, 777)
+		_ = EncodeAck(uint64(i), 5, 0xABCD1234, 777, FlagNone)
 	}
 }
 

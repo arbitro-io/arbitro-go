@@ -113,7 +113,7 @@ func (w *writer) encodeSettled(consumerID uint32) []byte {
 	seq := w.nextSeq()
 	switch {
 	case len(w.acks) == 1:
-		return proto.EncodeAck(seq, consumerID, w.acks[0].SubID, w.acks[0].Seq)
+		return proto.EncodeAck(seq, consumerID, w.acks[0].SubID, w.acks[0].Seq, proto.FlagNone)
 	case len(w.acks) > 1:
 		return proto.EncodeBatchAck(seq, consumerID, w.acks)
 	case len(w.nacks) == 1 && w.nacks[0].DelayMs == 0:

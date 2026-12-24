@@ -8,11 +8,14 @@ import "encoding/binary"
 // the delivery carried: the broker keys pendings by (connection,
 // subscription), so a wrong or zero id sends the ack down the scan path
 // instead of the hash, and under fanout leaves sibling pendings open.
-func EncodeAck(seq uint64, consumerID uint32, subID uint32, ackSeq uint64) []byte {
+//
+// The broker answers only with FlagAckReq: a RepOk with 1, or 0 if the message
+// was not in flight.
+func EncodeAck(seq uint64, consumerID uint32, subID uint32, ackSeq uint64, flags byte) []byte {
 	frame := make([]byte, 32)
 	EncodeHeader(frame, Header{
 		Action: ActionAck,
-		Flags:  FlagNone,
+		Flags:  flags,
 		MsgLen: 16,
 		Seq:    seq,
 	})

@@ -40,6 +40,9 @@ subscription is slow or a process dies. The wire protocol is the same.
 
 ### Added
 
+- **`Msg.AckSync`** — an ack that waits until the broker has it, and says whether
+  the broker waited for it. It needs a broker that answers acks; an older one
+  does not, and the call times out. `Ack` is as it was.
 - **`Client.Closed()`** — a channel that is closed when the client is over for
   good, because of `Close` or because it gave up.
 - **`ErrClosed`** and **`ErrDisconnected`** — for `errors.Is`. The first says that

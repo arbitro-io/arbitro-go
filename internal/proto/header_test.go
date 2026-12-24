@@ -110,7 +110,7 @@ func TestPublishEncoding(t *testing.T) {
 }
 
 func TestAckEncoding(t *testing.T) {
-	frame := EncodeAck(99, 5, 0xABCD1234, 777)
+	frame := EncodeAck(99, 5, 0xABCD1234, 777, FlagAckReq)
 
 	if len(frame) != 32 {
 		t.Fatalf("frame size: got %d, want 32", len(frame))
@@ -119,6 +119,9 @@ func TestAckEncoding(t *testing.T) {
 	hdr := DecodeHeader(frame)
 	if hdr.Action != ActionAck {
 		t.Errorf("action: got 0x%04X, want 0x%04X", hdr.Action, ActionAck)
+	}
+	if hdr.Flags != FlagAckReq {
+		t.Errorf("flags: got %d, want %d", hdr.Flags, FlagAckReq)
 	}
 	if hdr.Seq != 99 {
 		t.Errorf("seq: got %d, want 99", hdr.Seq)
