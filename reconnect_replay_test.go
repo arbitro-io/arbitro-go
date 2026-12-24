@@ -10,12 +10,20 @@ import (
 	"github.com/arbitro-io/arbitro-go/internal/proto"
 )
 
-func subIDOf(f fakeFrame) uint32 {
+// batchOf is the subscriptions that a SubscribeBatch asks for.
+func batchOf(f fakeFrame) (ids []uint32) {
 	var asked struct {
-		SubscriptionID uint32 `json:"subscription_id"`
+		Entries []struct {
+			SubscriptionID uint32 `json:"subscription_id"`
+		}
 	}
-	_ = json.Unmarshal(f.body, &asked)
-	return asked.SubscriptionID
+	if f.hdr.Action == proto.ActionSubscribeBatch {
+		_ = json.Unmarshal(f.body, &asked)
+	}
+	for _, e := range asked.Entries {
+		ids = append(ids, e.SubscriptionID)
+	}
+	return ids
 }
 
 // The broker forgets all of it with the connection, and it has to be back
@@ -23,7 +31,7 @@ func subIDOf(f fakeFrame) uint32 {
 func TestEverySubscriptionAndCronIsReopenedAfterAReconnect(t *testing.T) {
 	b := newFakeBroker(t)
 	c, s := b.connect(WithTimeout(200 * time.Millisecond))
-	const n = 200
+	const n = replayBatch + 100
 	missing := map[uint32]bool{}
 	for i := 0; i < n; i++ {
 		missing[mustSubscribe(t, c, fmt.Sprintf("w%d", i)).id] = true
@@ -36,14 +44,16 @@ func TestEverySubscriptionAndCronIsReopenedAfterAReconnect(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	b.on(proto.ActionSubscribe, func(*fakeSession, fakeFrame) {})
+	b.on(proto.ActionSubscribeBatch, func(*fakeSession, fakeFrame) {})
 	s.conn.Close()
 	again := b.session()
 	if err := c.PublishFireAndForget(1, "s.x", nil); err != nil {
 		t.Fatalf("publish after the reconnect: %v", err)
 	}
 	again.next(t, func(f fakeFrame) bool {
-		delete(missing, subIDOf(f))
+		for _, id := range batchOf(f) {
+			delete(missing, id)
+		}
 		var cron struct{ Name string }
 		if f.hdr.Action == proto.ActionCreateCron && json.Unmarshal(f.body, &cron) == nil {
 			delete(crons, cron.Name)
@@ -55,19 +65,52 @@ func TestEverySubscriptionAndCronIsReopenedAfterAReconnect(t *testing.T) {
 	}
 }
 
-// A replayed Subscribe the broker refuses used to leave a subscription that
-// would never get anything again, and nobody was told.
-func TestASubscriptionRefusedAfterAReconnectEnds(t *testing.T) {
-	b := newFakeBroker(t)
-	c, s := b.connect()
-	sub := mustSubscribe(t, c, "w")
-	b.on(proto.ActionSubscribe, func(s *fakeSession, f fakeFrame) { s.refuse(f, ErrCodeConsumerNotFound) })
-	s.conn.Close()
+func mustEnd(t *testing.T, sub *Subscription) {
+	t.Helper()
 	within(t, "the refused subscription", func() {
 		if m, open := <-sub.Messages(); open {
 			t.Errorf("got message %d", m.Seq())
 		}
 	})
+}
+
+// A subscription the broker refuses to reopen used to stay, would never get
+// anything again, and nobody was told.
+func TestOnlyTheSubscriptionRefusedAfterAReconnectEnds(t *testing.T) {
+	b := newFakeBroker(t)
+	c, s := b.connect()
+	kept, refused := mustSubscribe(t, c, "kept"), mustSubscribe(t, c, "refused")
+	b.on(proto.ActionSubscribeBatch, func(s *fakeSession, f fakeFrame) {
+		answer, _ := json.Marshal(proto.SubscribeBatchReply{
+			OK: 1, Errors: []proto.SubscribeReject{{SubscriptionID: refused.id, Code: ErrCodeConsumerNotFound}},
+		})
+		s.send(proto.Header{Action: proto.ActionRepSubscribeBatch, Seq: f.hdr.Seq}, answer)
+	})
+	s.conn.Close()
+	mustEnd(t, refused)
+	take(t, b.session(), kept, 1)
+}
+
+// The broker answers a batch with one error when it opens nothing of it.
+func TestABatchRefusedAfterAReconnectEndsAllOfIt(t *testing.T) {
+	b := newFakeBroker(t)
+	c, s := b.connect()
+	one, two := mustSubscribe(t, c, "one"), mustSubscribe(t, c, "two")
+	b.on(proto.ActionSubscribeBatch, func(s *fakeSession, f fakeFrame) { s.refuse(f, ErrCodeConsumerNotFound) })
+	s.conn.Close()
+	mustEnd(t, one)
+	mustEnd(t, two)
+}
+
+// A broker that stops says so with an error to no request, seq 0. It is not
+// about any subscription, and all of them come back with the next broker.
+func TestTheGoodbyeOfTheBrokerEndsNoSubscription(t *testing.T) {
+	b := newFakeBroker(t)
+	c, s := b.connect()
+	sub := mustSubscribe(t, c, "w")
+	s.refuse(fakeFrame{}, ErrCodeServerShuttingDown)
+	s.conn.Close()
+	take(t, b.session(), sub, 1)
 }
 
 func TestARequestInFlightEndsWithTheConnection(t *testing.T) {

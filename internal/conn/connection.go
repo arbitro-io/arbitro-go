@@ -27,6 +27,9 @@ type Events struct {
 	CronFire     func(body []byte) error
 	// AckState says how far the broker has a consumer acked.
 	AckState func(consumerID uint32, cursor uint64)
+	// Reopened gets the answers to a SubscribeBatch that nobody waits for: a
+	// replay. Its error ends the session.
+	Reopened func(body []byte) error
 	// Refused gets the error replies nobody waits for.
 	Refused func(seq uint64, code uint16)
 	// Hungry says whether some subscription has room.

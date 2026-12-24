@@ -85,12 +85,8 @@ func (c *Client) SubscribeBatch(
 // openBatch registers every subscription before the frame goes out, for the
 // reason openSubscription does.
 func (c *Client) openBatch(ctx context.Context, subs []*Subscription) (answer proto.SubscribeBatchReply, err error) {
-	wire := make([]proto.SubscribeBatchEntry, len(subs))
-	for i, sub := range subs {
-		wire[i] = proto.SubscribeBatchEntry{ConsumerID: sub.consumerID, SubID: sub.id, Filters: sub.filters}
-	}
 	seq := c.conn.NextSeq()
-	frame, err := proto.EncodeSubscribeBatch(seq, wire)
+	frame, err := proto.EncodeSubscribeBatch(seq, batchEntries(subs))
 	if err != nil {
 		return answer, err
 	}
@@ -113,6 +109,14 @@ func (c *Client) openBatch(ctx context.Context, subs []*Subscription) (answer pr
 		err = &ArbitroError{Code: ErrCodeInternalError, Message: "subscribe batch: malformed reply"}
 	}
 	return answer, err
+}
+
+func batchEntries(subs []*Subscription) []proto.SubscribeBatchEntry {
+	entries := make([]proto.SubscribeBatchEntry, len(subs))
+	for i, sub := range subs {
+		entries[i] = proto.SubscribeBatchEntry{ConsumerID: sub.consumerID, SubID: sub.id, Filters: sub.filters}
+	}
+	return entries
 }
 
 // splitRefused closes the refused ones: leaving a route behind would strand

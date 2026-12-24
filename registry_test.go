@@ -38,39 +38,35 @@ func TestMatcherAgreesWithRust(t *testing.T) {
 	}
 }
 
-// TestSiblingSliceIsNeverMutatedInPlace pins the reason the sibling slice is
-// copied on every change: lookup releases the read lock before the caller
-// walks rt.subs, so a route already handed out must keep seeing what it saw.
-// Compacting or appending in place would rewrite that array underneath it.
-func TestSiblingSliceIsNeverMutatedInPlace(t *testing.T) {
+// The last sibling takes the place of the one that goes, and is still found.
+func TestRemovingOneSubscriptionLeavesTheOthers(t *testing.T) {
 	r := newRegistry()
-	a := &Subscription{id: 1, consumerID: 7, match: newMatcher([]byte("a.*"))}
-	b := &Subscription{id: 2, consumerID: 7, match: newMatcher([]byte("b.*"))}
-	c := &Subscription{id: 3, consumerID: 7, match: newMatcher([]byte("c.*"))}
-	r.register(a)
-	r.register(b)
-	r.register(c)
-
-	// What a fan-out in flight is holding.
-	snapshot := r.lookup(2).subs
-	if len(snapshot) != 3 {
-		t.Fatalf("three siblings expected, got %d", len(snapshot))
+	for id := uint32(1); id <= 4; id++ {
+		r.register(&Subscription{id: id, consumerID: 7})
 	}
+	r.setFanout(7, true)
+	held := r.consumerSubs(7)
 
 	r.remove(2)
-	r.register(&Subscription{id: 4, consumerID: 7, match: newMatcher([]byte("d.*"))})
-
-	// The in-flight walk still sees the three it started with, in order.
-	if len(snapshot) != 3 || snapshot[0].id != 1 || snapshot[1].id != 2 || snapshot[2].id != 3 {
-		t.Errorf("the shared slice was rewritten under a live route: %v %v %v",
-			snapshot[0].id, snapshot[1].id, snapshot[2].id)
-	}
-
-	// And the registry itself moved on.
+	r.remove(2)
 	if r.lookup(2) != nil {
 		t.Error("the removed subscription still resolves")
 	}
-	if got := len(r.lookup(1).subs); got != 3 {
-		t.Errorf("current route sees %d siblings, expected 3 (1, 3, 4)", got)
+	for _, id := range []uint32{1, 3, 4} {
+		rt := r.lookup(id)
+		if rt == nil || rt.subs[rt.idx].id != id || !rt.fanout || len(rt.subs) != 3 {
+			t.Errorf("subscription %d resolves to %+v", id, rt)
+		}
+	}
+	for i, sub := range held {
+		if sub.id != uint32(i+1) {
+			t.Errorf("what consumerSubs gave changed: %d is at %d", sub.id, i)
+		}
+	}
+	for _, id := range []uint32{1, 3, 4} {
+		r.remove(id)
+	}
+	if len(r.bySub) != 0 || len(r.byConsu) != 0 {
+		t.Errorf("%d subscriptions and %d consumers left behind", len(r.bySub), len(r.byConsu))
 	}
 }

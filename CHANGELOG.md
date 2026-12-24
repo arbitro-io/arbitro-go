@@ -159,6 +159,13 @@ fails with `0x0208` while they are there.
 - The patterns of `MaxSubjectInflights` went without the prefix, so the limits did
   nothing.
 
+### Performance
+
+- 5,000 subscriptions on one consumer open in 0.06 s instead of 0.47, are back
+  0.02 s after a cut instead of 2.3, and close in 2 ms instead of 0.46 s. The
+  client asks for them again in `SubscribeBatch` frames, so **a reconnect needs a
+  broker 0.8.0 or newer**.
+
 ### Documentation
 
 - Every example of the README compiles. It described a `WithHeaders` option and

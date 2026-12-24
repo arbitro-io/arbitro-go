@@ -76,8 +76,12 @@ func (c *Connection) dispatch(s *session, hdr proto.Header, frame []byte) (look 
 
 	// Lists answer with the action of the request; the caller decodes the
 	// body either way.
-	case proto.ActionRepOk, proto.ActionRepSubscribeBatch, proto.ActionListStreams, proto.ActionListConsumers:
+	case proto.ActionRepOk, proto.ActionListStreams, proto.ActionListConsumers:
 		c.pending.Resolve(hdr.Seq, frame)
+	case proto.ActionRepSubscribeBatch:
+		if !c.pending.Resolve(hdr.Seq, frame) {
+			return false, c.events.Reopened(body)
+		}
 	case proto.ActionRepError:
 		c.onErrorReply(hdr.Seq, frame)
 

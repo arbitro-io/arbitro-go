@@ -102,16 +102,17 @@ func (c *Client) handOut(m Msg) (full bool) {
 		// Closed a moment ago. Its Unsubscribe gives the message back.
 		return false
 	}
+	named := rt.subs[rt.idx]
 	// Redelivery dedup (G18): the slot is keyed (stream, consumer), so the
 	// probe runs ONCE for the whole group — per sibling it would let the
 	// first one mark the seq and the rest discard the message as a dup.
-	if rt.slot != nil && rt.slot.Seen(m.seq) {
+	if named.slot != nil && named.slot.Seen(m.seq) {
 		_ = c.conn.Ack(m.consumerID, m.subID, m.seq) // refused only when closing
 		return false
 	}
-	m.slot = rt.slot
+	m.slot = named.slot
 	if !rt.fanout {
-		return give(rt.subs[rt.idx], m)
+		return give(named, m)
 	}
 	subject := m.SubjectBytes()
 	for _, sub := range rt.subs {

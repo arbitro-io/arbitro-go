@@ -49,7 +49,7 @@ func TestWhatWasDoneBeforeAReconnectIsOnlyAckedAgain(t *testing.T) {
 	workThree(t, s, sub)
 	s.conn.Close()
 	again := b.session()
-	again.next(t, isAction(proto.ActionSubscribe))
+	again.next(t, isAction(proto.ActionSubscribeBatch))
 	onlyAckedAgain(t, again, sub)
 }
 

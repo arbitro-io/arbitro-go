@@ -1,6 +1,10 @@
 package arbitro
 
-import "github.com/arbitro-io/arbitro-go/internal/ackstore"
+import (
+	"slices"
+
+	"github.com/arbitro-io/arbitro-go/internal/ackstore"
+)
 
 // What the registry is asked outside the delivery path.
 
@@ -16,20 +20,42 @@ func (r *registry) hungry() bool {
 	return all == 0 || behind < all
 }
 
-// consumerSubs returns the siblings of a consumer.
+// sub is the subscription with this id, or nil when it is over.
+func (r *registry) sub(subID uint32) *Subscription {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if rt := r.lookup(subID); rt != nil {
+		return rt.subs[rt.idx]
+	}
+	return nil
+}
+
+// consumerSubs is a copy of the siblings of a consumer.
 func (r *registry) consumerSubs(consumerID uint32) []*Subscription {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.byConsu[consumerID]
+	if of := r.byConsu[consumerID]; of != nil {
+		return slices.Clone(of.subs)
+	}
+	return nil
 }
 
-// slotOf is the dedup handle of a consumer. Siblings share it, so any of them
+// slot is the dedup handle of the consumer. Siblings share it, so any of them
 // covers the whole group.
-func (r *registry) slotOf(consumerID uint32) ackstore.SlotRef {
-	for _, sub := range r.consumerSubs(consumerID) {
+func (s *siblings) slot() ackstore.SlotRef {
+	for _, sub := range s.subs {
 		if sub.slot != nil {
 			return sub.slot
 		}
+	}
+	return nil
+}
+
+func (r *registry) slotOf(consumerID uint32) ackstore.SlotRef {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if of := r.byConsu[consumerID]; of != nil {
+		return of.slot()
 	}
 	return nil
 }
@@ -40,12 +66,9 @@ func (r *registry) dedupConsumers() []uint32 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []uint32
-	for consumerID, subs := range r.byConsu {
-		for _, sub := range subs {
-			if sub.slot != nil {
-				out = append(out, consumerID)
-				break
-			}
+	for consumerID, of := range r.byConsu {
+		if of.slot() != nil {
+			out = append(out, consumerID)
 		}
 	}
 	return out
@@ -56,8 +79,8 @@ func (r *registry) all() []*Subscription {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]*Subscription, 0, len(r.bySub))
-	for _, subs := range r.byConsu {
-		out = append(out, subs...)
+	for _, of := range r.byConsu {
+		out = append(out, of.subs...)
 	}
 	return out
 }

@@ -100,6 +100,7 @@ func newClient(addr string, o clientOptions) *Client {
 		DeliverBatch: c.deliverBatch,
 		CronFire:     c.onCronFire,
 		AckState:     c.forgetUpTo,
+		Reopened:     c.onReopened,
 		Refused:      c.onReplayRefused,
 		Hungry:       c.subs.hungry,
 		Replay:       c.replay,
