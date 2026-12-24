@@ -5,7 +5,7 @@ All notable changes to `arbitro-go` are documented here. Format follows
 as git tags (`vX.Y.Z`); this file is the source of truth for what each tag
 contains.
 
-## [Unreleased]
+## [0.9.0] — 2026-12-24
 
 The client now does what the Rust client does when a connection breaks, a
 subscription is slow or a process dies. The wire protocol is the same.
